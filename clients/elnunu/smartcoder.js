@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Nunu Medical SmartCoder v1.12
 // @namespace    http://tampermonkey.net/
-// @version      1.25
+// @version      1.26
 // @description  El Nunu Medical SmartCoder: Coding Snapshot + Patient History + Analyze/Apply + Auto Link / Claim Link using the DocPro Basic Coding Guidelines (SOP), with direct ICD/CPT injection.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,10 @@
 // ==/UserScript==
 
 // CHANGELOG
+// 1.26 (2026-12-03) - Vaccine product codes (every VACCINE_COMPONENT_MAP code: 90700, 90707, 90710, 90713, 90716, flu, COVID, etc.) are never deleted
+//   by SmartCoder: Analyze/Apply, recheck, duplicate cleanup, quick actions and Auto Link all skip them. Whatever vaccine rows are on
+//   the chart stay, and 90460 (or 90471/90472) units are set from those rows (1 component each). The 90686/90688 -> 90656 swap (1.15)
+//   is removed since it relied on deleting the old flu code. El Nunu only.
 // 1.25 (2026-11-19) - Emblem Health / GHI / HIP / HealthCare Partners: Preventive Counseling (99401), Smoking Counseling (99406) and Obesity Counseling (G0447) are not applicable (buttons faded); NYCE PPO Smoking Counseling (99406) is now not applicable too (was still allowed);
 //   no office-visit E/M code is added or kept alongside a Preventive visit (same rule as NYCE PPO).
 //   Same change: Bronx 2.24, Getwell 6.31, Hasan 2.30, Hasnayen 1.65, Highland 1.35, Xcellcare 1.21.
@@ -1549,6 +1553,12 @@ function __smartCoderReadVersion(fallback) {
         '90744': 1, '90746': 1, '90747': 1, '90750': 1, '90756': 1,
         '91304': 1, '91319': 1, '91320': 1, '91321': 1, '91322': 1, '91323': 1
     };
+    // 1.26: vaccine PRODUCT codes are never deleted by SmartCoder (Analyze/Apply,
+    // recheck, quick actions, Auto Link). Whatever is on the chart stays, and
+    // the admin units (90460 etc.) are computed from those rows.
+    function isProtectedVaccineCPT(code) {
+        return Object.prototype.hasOwnProperty.call(VACCINE_COMPONENT_MAP, String(code || '').trim().toUpperCase());
+    }
     // 1.07: COVID-19 administration is always 90480 (every payer and age),
     // never 90460/90461/90471/90472 — per the 2026 component table.
     const COVID_VACCINE_CODES = new Set(['91319', '91320', '91321', '91322', '91323', '91304']);
@@ -1899,6 +1909,7 @@ function __smartCoderReadVersion(fallback) {
                 icdPicks.push({ item, obj });
             } else {
                 const want = String(item.code || '').trim();
+                if (isProtectedVaccineCPT(want)) continue; // 1.26: one-by-one path refuses it too
                 const idx = rowIndexOf(item.row);
                 const obj = idx >= 0 ? scope.cptData[idx] : null;
                 if (!obj || String(obj.code || '').trim() !== want || usedObjs.has(obj)) continue;
@@ -1986,6 +1997,8 @@ function __smartCoderReadVersion(fallback) {
         }
 
         const code = row.querySelector('td:nth-child(2)')?.textContent.trim();
+        // 1.26: vaccine product codes are never deleted.
+        if (isProtectedVaccineCPT(code) || isProtectedVaccineCPT(expectedCode)) { callback({ ok: false, protectedVaccine: true }); return; }
         const delBtn = row.querySelector('button, i.blue-delete, .blue-delete');
         if (!delBtn) { callback({ ok: false }); return; }
 
@@ -3155,15 +3168,8 @@ function __smartCoderReadVersion(fallback) {
         }
 
         // ---- 90686 / 90688 → 90656 replacement (rule 13) ----
-        ['90686', '90688'].forEach(oldCode => {
-            const row = currentRows.find(r => r.code === oldCode);
-            if (row && !toDelete.some(d => d.code === oldCode)) {
-                toDelete.push({ code: oldCode, row: row.row, kind: 'cpt', reason: 'Replaced with 90656' });
-            }
-        });
-        if (!currentCodes.has('90656') && currentRows.some(r => r.code === '90686' || r.code === '90688')) {
-            toAdd.push({ code: '90656', reason: 'Replaces 90686/90688', kind: 'cpt' });
-        }
+        // 1.26: removed — vaccine product codes are never deleted, so the
+        // swap would leave two flu vaccines on the chart. 90686/90688 stay.
 
         // ---- Vaccine administration coding ----
         {
@@ -3215,6 +3221,11 @@ function __smartCoderReadVersion(fallback) {
                     toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: 'Healthfirst Medicaid — ' + r.code + ' not billed for this payer' });
                 }
             });
+        }
+
+        // 1.26: never delete a vaccine product code, whatever rule queued it.
+        for (let i = toDelete.length - 1; i >= 0; i--) {
+            if (toDelete[i].kind !== 'icd' && isProtectedVaccineCPT(toDelete[i].code)) toDelete.splice(i, 1);
         }
 
         return { toAdd, toDelete, insurance, bp, bmi, isHealthfirst, isMedicareInsurance };
@@ -5594,6 +5605,7 @@ function __smartCoderReadVersion(fallback) {
         function deleteOneCPTRow(row, callback) {
             if (!row || !document.body.contains(row)) { callback(); return; }
             const code = row.querySelector('td:nth-child(2)')?.textContent.trim();
+            if (isProtectedVaccineCPT(code)) { callback(); return; } // 1.26: never delete a vaccine
             const delBtn = row.querySelector('button, i.blue-delete, .blue-delete');
             if (!delBtn) { callback(); return; }
             // Fast delete (falls back to the click below if unavailable).
