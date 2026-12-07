@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bronx Health SmartCoder v2.03
 // @namespace    http://tampermonkey.net/
-// @version      2.25
+// @version      2.26
 // @description  Bronx health's dedicated SmartCoder: Coding Snapshot + Patient History (chronic-code highlighting) + Auto-Link with his custom coding rules.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 2.26 (2026-12-07) - Preventive (PV) quick action is no longer faded when no vitals are documented. All other PV rules unchanged;
+//   with no vitals/BMI the Z68 BMI code is simply not added, while Z00.xx, Z71.3, Z71.82/89 and the preventive CPT still are.
+//   P/C, SM and OB keep the no-vitals block. Bronx only.
 // 2.25 (2026-11-26) - 96127 no longer gets modifier 59: Auto Link / Claim Link stop adding it, and clear a 59 already on its MOD1
 //   (G0444, G0442, 96372, Q0091 still get 59). Same fix: Hasnayen 1.66 (El Nunu 1.05 already had it).
 // 2.24 (2026-11-19) - Emblem Health / GHI / HIP / HealthCare Partners: Preventive Counseling (99401), Smoking Counseling (99406) and Obesity Counseling (G0447) are not applicable (buttons faded);
@@ -7810,15 +7813,17 @@ function __smartCoderReadVersion(fallback) {
             if (!ob.disabled) ob = { disabled: true, title: reason };
         }
 
-        // ---- No vitals documented: none of the four bundles apply ----
-        // Preventive/Preventive Counseling/Smoking Counseling/Obesity
-        // Counseling all require at least one vital sign (BP, weight,
-        // height, pulse, temp, resp rate, O2 sat) documented this
-        // encounter. With no vitals at all, every one of the four is
-        // faded regardless of what its own rule above would otherwise
-        // allow — this check runs last so it always wins.
+        // ---- No vitals documented: P/C, SM, OB don't apply ----
+        // Preventive Counseling/Smoking Counseling/Obesity Counseling
+        // require at least one vital sign (BP, weight, height, pulse,
+        // temp, resp rate, O2 sat) documented this encounter. With no
+        // vitals at all, those three are faded regardless of what their
+        // own rule above would otherwise allow — this check runs last so
+        // it always wins. Preventive (PV) is NOT blocked by missing vitals
+        // (2.26): it still runs with its other rules; only the BMI Z68
+        // code is skipped (mapBMIToZ68 returns null with no BMI), and
+        // Z00.xx, Z71.3, Z71.82/89 and the preventive CPT are still added.
         if (!isVitalsDocumented(text)) {
-            pv = { disabled: true, title: "No vitals documented — Preventive can't be applied" };
             pc = { disabled: true, title: "No vitals documented — Preventive Counseling can't be applied" };
             sm = { disabled: true, title: "No vitals documented — Smoking Counseling can't be applied" };
             ob = { disabled: true, title: "No vitals documented — Obesity Counseling can't be applied" };
