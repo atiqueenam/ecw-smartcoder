@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Nunu Medical SmartCoder v1.12
 // @namespace    http://tampermonkey.net/
-// @version      1.26
+// @version      1.27
 // @description  El Nunu Medical SmartCoder: Coding Snapshot + Patient History + Analyze/Apply + Auto Link / Claim Link using the DocPro Basic Coding Guidelines (SOP), with direct ICD/CPT injection.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,10 @@
 // ==/UserScript==
 
 // CHANGELOG
+// 1.27 (2026-12-07) - Weekend code 99051 is no longer added by Analyze/Apply. If the practice already put 99051 on the chart and the DOS is a
+//   weekend/holiday (Weekend toggle on) with no blocking condition, it is kept; otherwise the existing removal rules still apply. El Nunu only.
+//   F/U visit type: modifier 95 (and televisit POS/logic) was being applied to in-person F/U visits because isTelevisitNow fell back to a loose
+//   "televisit" text match in the note. F/U is now a televisit only when 98012 is on the chart. El Nunu only.
 // 1.26 (2026-12-03) - Vaccine product codes (every VACCINE_COMPONENT_MAP code: 90700, 90707, 90710, 90713, 90716, flu, COVID, etc.) are never deleted
 //   by SmartCoder: Analyze/Apply, recheck, duplicate cleanup, quick actions and Auto Link all skip them. Whatever vaccine rows are on
 //   the chart stay, and 90460 (or 90471/90472) units are set from those rows (1 component each). The 90686/90688 -> 90656 swap (1.15)
@@ -2440,7 +2444,10 @@ function __smartCoderReadVersion(fallback) {
                 /well[s-]*care/i.test(insurance || '') || // Wellcare: no 99051
                 isUHCFamilyForWeekend ||
                 hasHighLevelCode;
-            if (!weekendBlocked) desired.set('99051', 'Weekend/holiday visit, no blocking code or televisit present');
+            // 1.27: El Nunu does not have SmartCoder add 99051. It is only
+            // KEPT (not deleted as a managed code) when the practice already
+            // put it on the chart on a weekend/holiday with no blocking condition.
+            if (!weekendBlocked && rawCPTCodeSet.has('99051')) desired.set('99051', 'Weekend/holiday visit — 99051 added by practice, kept');
         }
 
         // ---- BMI: CPTs only added when a preventive visit is present.
@@ -7149,15 +7156,23 @@ function __smartCoderReadVersion(fallback) {
     // Base: televisit = appointment visit type (TEL / Televisit / CON /
     // telehealth), 98012 on the chart, or "televisit" in the given text.
     function isTelevisitNow(text) {
+        let isFollowUp = false;
         try {
-            const vc = classifyVisitType(getVisitType());
+            const vt = getVisitType();
+            const vc = classifyVisitType(vt);
             if (vc === 'sick') return false;   // Sick visit is in-person, never a televisit
             if (vc === 'televisit') return true;
+            // 1.27: F/U (follow-up) visit type — the loose "televisit" text
+            // match was wrongly flagging in-person F/U visits (word appears in
+            // note templates), adding modifier 95. F/U is a televisit only
+            // when 98012 is actually on the chart.
+            isFollowUp = /^\s*f\s*\/?\s*u\b|follow[\s-]*up/i.test(vt || '');
         } catch (e) { /* no caption */ }
         const hasCode = getCPTRows().some(row => {
             const code = (row.querySelector('td:nth-child(2)')?.textContent || '').trim().toUpperCase();
             return code === '98012';
         });
+        if (isFollowUp) return hasCode;
         return hasCode || /televisit/i.test(text || '');
     }
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bronx Health SmartCoder v2.03
 // @namespace    http://tampermonkey.net/
-// @version      2.26
+// @version      2.27
 // @description  Bronx health's dedicated SmartCoder: Coding Snapshot + Patient History (chronic-code highlighting) + Auto-Link with his custom coding rules.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 2.27 (2026-12-09) - Office visit + Preventive stay together for EVERY insurance: NYCE PPO and EmblemHealth / GHI / HIP /
+//   HealthCare Partners no longer have the office-visit E/M code deleted or skipped when a Preventive visit is on the chart
+//   (OV half of 2.24 removed; their P/C, SM, OB counseling blocks unchanged). Bronx only.
 // 2.26 (2026-12-07) - Preventive (PV) quick action is no longer faded when no vitals are documented. All other PV rules unchanged;
 //   with no vitals/BMI the Z68 BMI code is simply not added, while Z00.xx, Z71.3, Z71.82/89 and the preventive CPT still are.
 //   P/C, SM and OB keep the no-vitals block. Bronx only.
@@ -2855,12 +2858,10 @@ function __smartCoderReadVersion(fallback) {
         // deleted below, right alongside its linked ICDs.
         const hasPreventiveVisit = hasPreventiveVisitRaw && !gating.pv.disabled;
 
-        // NYCE PPO: office-visit E/M code isn't billable alongside a
-        // Preventive visit for this payer — used both to remove any
-        // office-visit code already on the chart (below, once toDelete
-        // exists) and to skip suggesting a new one further down.
-        // Bronx does NOT follow the commercial-insurance rule (2.13).
-        const isNycePPOForOV = isNycePPOIns(insurance) || isEmblemGroupIns(insurance); // also EmblemHealth / GHI / HIP / HealthCare Partners
+        // Bronx: no payer excludes the office visit when a Preventive visit
+        // is on the chart (2.27) — Preventive and office visit stay together
+        // for every insurance (commercial rule removed in 2.13; NYCE PPO and
+        // EmblemHealth / GHI / HIP / HealthCare Partners removed in 2.27).
 
         // ---- Quick-action gating cleanup ----
         // Whenever PV/PC/SM/OB is faded, delete that bundle's own CPT code
@@ -3372,19 +3373,6 @@ function __smartCoderReadVersion(fallback) {
             }
         });
 
-        // ---- NYCE PPO: office-visit E/M code not billable alongside a
-        // Preventive visit — remove any office-visit code already on the
-        // chart (isNycePPOForOV/hasPreventiveVisit computed above; the OV
-        // section further below is also skipped so a new one won't be
-        // re-added right after this deletes the old one).
-        if (isNycePPOForOV && hasPreventiveVisit) {
-            currentRows.forEach(r => {
-                if (OFFICE_VISIT_EM_CODES.includes(r.code) && !toDelete.some(d => d.code === r.code)) {
-                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: `${isNycePPOIns(insurance) ? 'NYCE PPO' : insurance} — office-visit E/M code not billable alongside a Preventive visit` });
-                }
-            });
-        }
-
         // ---- Preventive bundle ICDs (Z00.01/Z00.121): delete if Preventive
         // isn't on the chart. These two are the age-split "well visit"
         // diagnosis codes that only belong alongside a Preventive E&M/AWV
@@ -3532,8 +3520,8 @@ function __smartCoderReadVersion(fallback) {
         // below) exist for this provider. Suggested code goes to the TOP
         // of Proposed Changes; any other office-visit code on the chart
         // gets flagged for removal if it doesn't match.
-        // Only NYCE PPO gets no office visit when a Preventive code is on
-        // the chart (see below). Bronx does not follow the "commercial
+        // No payer loses the office visit when a Preventive code is on the
+        // chart (2.27) — NYCE PPO / EmblemHealth group included. Bronx does not follow the "commercial
         // payer" exclusion other clients use — every other visit
         // (regardless of insurance) gets an office-visit E&M code suggested.
         // Captured for the TCM/99401/99406 billing-exclusivity rules below,
@@ -3559,7 +3547,7 @@ function __smartCoderReadVersion(fallback) {
             return v === 'f/u' || v === 'fu' || v === 'follow up' || v === 'follow-up';
         }
 
-        if (visitCategory && !(isNycePPOForOV && hasPreventiveVisit)) {
+        if (visitCategory) {
             let ovCode;
             let ovIsNewPatient = false;
             let ovReason;
