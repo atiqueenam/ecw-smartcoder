@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-07T04:18:50.420Z",
+  "generatedAt": "2026-12-09T03:41:28.575Z",
   "clients": [
     {
       "id": "bronx",
@@ -9,9 +9,9 @@
       "hostnames": [
         "ynfexq7i5dh95jitbvapp.ecwcloud.com"
       ],
-      "version": "2.26",
+      "version": "2.27",
       "file": "clients/bronx/smartcoder.js",
-      "sha256": "05460d52f95536fa581954215f761432121009e9779e2363a5e7c038a65fe5ed"
+      "sha256": "0b1d6898911ed77c438eef73bfeaed4e0fc9a538977be2b6aaf2fd6bf30e7f6b"
     },
     {
       "id": "elnunu",
@@ -20,9 +20,9 @@
       "hostnames": [
         "ardegl70caebshiqyqapp.ecwcloud.com"
       ],
-      "version": "1.26",
+      "version": "1.27",
       "file": "clients/elnunu/smartcoder.js",
-      "sha256": "fb1c1880a968f91681eaf22d7d4e56608c9895e3c23af4f9cdbb4e8fc6da5bab"
+      "sha256": "2d43d70bd5c90fbecbaa98a5bd841a80e7e18bfcd0377f4ef3c863395bed576c"
     },
     {
       "id": "getwell",
