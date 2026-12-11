@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-09T03:41:28.575Z",
+  "generatedAt": "2026-12-11T04:03:54.958Z",
   "clients": [
     {
       "id": "bronx",
@@ -9,9 +9,9 @@
       "hostnames": [
         "ynfexq7i5dh95jitbvapp.ecwcloud.com"
       ],
-      "version": "2.27",
+      "version": "2.28",
       "file": "clients/bronx/smartcoder.js",
-      "sha256": "0b1d6898911ed77c438eef73bfeaed4e0fc9a538977be2b6aaf2fd6bf30e7f6b"
+      "sha256": "f2a4d33d3f382a2853d25abf0515a3be70fe9907a325c0060890cc549c38d7fd"
     },
     {
       "id": "elnunu",
