@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bronx Health SmartCoder v2.03
 // @namespace    http://tampermonkey.net/
-// @version      2.27
+// @version      2.28
 // @description  Bronx health's dedicated SmartCoder: Coding Snapshot + Patient History (chronic-code highlighting) + Auto-Link with his custom coding rules.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,10 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 2.28 (2026-12-11) - 99606 and 96127 are no longer deleted if already on the chart (99606 out of Auto Link's delete list;
+//   96127 kept even with G0444 or no depression/anxiety ICD — still never added). Both now trigger modifier 25 like
+//   95250/95251: Auto Link and Claim Link put 25 on the Preventive (993xx/G0438/G0439/99401) code when it's there, else on the
+//   office-visit code (televisit Auto Link: 95 MOD1 + 25 MOD2 on OV). Claim Link never overwrites a 95. 99051 does not trigger 25. Bronx only.
 // 2.27 (2026-12-09) - Office visit + Preventive stay together for EVERY insurance: NYCE PPO and EmblemHealth / GHI / HIP /
 //   HealthCare Partners no longer have the office-visit E/M code deleted or skipped when a Preventive visit is on the chart
 //   (OV half of 2.24 removed; their P/C, SM, OB counseling blocks unchanged). Bronx only.
@@ -3045,33 +3049,13 @@ function __smartCoderReadVersion(fallback) {
             else if (hasAlc === false) desired.set('3016F', 'Alcohol screening positive');
         }
 
-        // ---- 96127 (brief emotional/behavioral assessment) vs G0444 ----
-        // Rule: 96127 and G0444 (annual depression screening) are never
-        // billed together — if G0444 is on the chart (existing or about to
-        // be added this run), 96127 is removed. If G0444 is NOT present,
-        // 96127 is only KEPT when it's already on the chart AND a
-        // depression/anxiety ICD is coded on this encounter — never added
-        // fresh by us either way. With no G0444 and no qualifying
-        // depression/anxiety ICD, an existing 96127 is removed. 96127 is
-        // in MANAGED_CODES (below) so the diff sweep enforces all of this:
-        // only setting `desired` here (to preserve it) prevents deletion.
-        {
-            const hasG0444OnChart = rawCPTCodeSet.has('G0444') || desired.has('G0444');
-            if (rawCPTCodeSet.has('96127')) {
-                if (hasG0444OnChart) {
-                    exclusionReasons.set('96127', 'G0444 present on chart — 96127 not billed alongside it');
-                } else {
-                    const hasDepAnxietyIcd = getICDRows().some(e => DEPRESSION_ANXIETY_ICD_PREFIXES.test(e.code.toUpperCase()));
-                    if (hasDepAnxietyIcd) {
-                        desired.set('96127', 'Already on chart — depression/anxiety ICD present, no G0444');
-                    } else {
-                        exclusionReasons.set('96127', 'No G0444 and no depression/anxiety ICD on chart');
-                    }
-                }
-            }
-            // If nothing above sets `desired`, 96127 is left out of it —
-            // the MANAGED_CODES sweep below removes it if it's currently
-            // on the chart, using the exclusionReasons message set above.
+        // ---- 96127 (brief emotional/behavioral assessment) ----
+        // 2.28: an already-added 96127 is always KEPT (G0444 on the chart or
+        // no depression/anxiety ICD no longer removes it). It is still never
+        // added fresh by us. 96127 is in MANAGED_CODES (below), so setting
+        // `desired` here is what stops the diff sweep from deleting it.
+        if (rawCPTCodeSet.has('96127')) {
+            desired.set('96127', 'Already on chart — kept');
         }
 
         // Tobacco/smoking screening result codes share 99406's 18+ age
@@ -6139,7 +6123,8 @@ function __smartCoderReadVersion(fallback) {
             'G9903', '4000F', '1034F', '3080F', '3077F',
             '3050F', '3046F', '0521F',
             '3048F', '3061F', '3062F', 'G8755', 'G8753',
-            '3725F', 'H0049', 'H0001', 'G8754', 'G8752', '99606',
+            '3725F', 'H0049', 'H0001', 'G8754', 'G8752',
+            // 2.28: 99606 removed from this list — an already-added 99606 is kept.
         ]);
         const icdsToDelete = new Set([
             'Z02.5', 'Z01.00', 'Z01.30', 'Z02.89',
@@ -6333,6 +6318,12 @@ function __smartCoderReadVersion(fallback) {
     // modifier rules — wherever one applies, the other does too.
     const CGM_9525X_CODES = new Set(['95250', '95251']);
 
+    // 2.28: 99606 and 96127 trigger the same 25-modifier rule as 95250/95251
+    // (25 goes on the office-visit / preventive code, never on these rows).
+    // Unlike 9525x, they also put 25 on a Preventive code that is on the
+    // chart without an office-visit code.
+    const MOD25_TRIGGER_CODES = new Set(['99606', '96127']);
+
     // Preventive (993xx/G0438/G0439) and Preventive Counseling (99401) —
     // used by the normal-visit 9525x modifier rule below to decide whether
     // the 25 modifier belongs on the office-visit code or on this bundle
@@ -6367,7 +6358,8 @@ function __smartCoderReadVersion(fallback) {
         const codesPresent = cptRows
             .map(r => r.querySelector('td:nth-child(2)')?.textContent.trim().toUpperCase())
             .filter(Boolean);
-        const has9525x = codesPresent.some(c => CGM_9525X_CODES.has(c));
+        const hasMod25Trigger = codesPresent.some(c => MOD25_TRIGGER_CODES.has(c));
+        const has9525x = codesPresent.some(c => CGM_9525X_CODES.has(c)) || hasMod25Trigger;
 
         if (getVisitType().toLowerCase().trim() === 'con') {
             // ---- Televisit ----
@@ -6406,6 +6398,8 @@ function __smartCoderReadVersion(fallback) {
             al_setCPTModifier(preventiveRow, 'mod1', '25');
         } else if (officeVisitRow) {
             al_setCPTModifier(officeVisitRow, 'mod1', '25');
+        } else if (preventiveRow && hasMod25Trigger) {
+            al_setCPTModifier(preventiveRow, 'mod1', '25');
         }
     }
 
@@ -7578,6 +7572,29 @@ function __smartCoderReadVersion(fallback) {
         });
     }
 
+    // ─── Modifier 25 for 99606 / 96127 (Claim Link) ───────────────────
+    // 2.28: same placement as Auto Link's 25 rule. When 99606 or 96127 is
+    // on the claim: office visit + Preventive/99401 -> 25 on the Preventive
+    // code's MOD1; office visit only -> 25 on the office visit's MOD1;
+    // Preventive only -> 25 on the Preventive's MOD1. A MOD1 holding 95
+    // (televisit) is never overwritten. 99051 does not trigger this.
+    const cl_MOD25_TRIGGER_CODES = new Set(['99606', '96127']);
+    const cl_MOD25_OFFICE_VISIT_CODES = new Set(['99211', '99212', '99213', '99214', '99215', '99203']);
+
+    function cl_applyModifier25(cptRows) {
+        const codeOf = row => (cl_getCPTCode(row) || '').trim().toUpperCase();
+        if (!cptRows.some(row => cl_MOD25_TRIGGER_CODES.has(codeOf(row)))) return;
+        const officeVisitRow = cptRows.find(row => cl_MOD25_OFFICE_VISIT_CODES.has(codeOf(row)));
+        const preventiveRow = cptRows.find(row => PREVENTIVE_OR_COUNSELING_CODES.has(codeOf(row)));
+        const target = preventiveRow || officeVisitRow;
+        if (!target) return;
+        const modInput = cl_getCPTMod1Input(target);
+        if (!modInput) return;
+        const current = modInput.value.trim();
+        if (current === '25' || current === '95') return;
+        cl_setInputValue(modInput, '25');
+    }
+
     // ─── QW modifier on lab codes (Auto Link / Claim Link) ─────────────
     // These CPT/HCPCS lab codes get modifier QW whenever present on the
     // claim being linked. Does not touch any other modifier rules.
@@ -7630,6 +7647,7 @@ function __smartCoderReadVersion(fallback) {
             cl_applyOtherInsuranceTelehealthPOS(cptRows);
             cl_fillBlankTOS(cptRows);
             cl_applyModifier59(cptRows);
+            cl_applyModifier25(cptRows);
             cl_applyQWModifier(cptRows);
             cl_uncheckNeverBillToInsCodes(cptRows);
             cl_uncheckOfficeVisitWith99483(cptRows);
