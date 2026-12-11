@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-11T04:03:54.958Z",
+  "generatedAt": "2026-12-11T04:16:36.960Z",
   "clients": [
     {
       "id": "bronx",
@@ -11,7 +11,7 @@
       ],
       "version": "2.28",
       "file": "clients/bronx/smartcoder.js",
-      "sha256": "f2a4d33d3f382a2853d25abf0515a3be70fe9907a325c0060890cc549c38d7fd"
+      "sha256": "1440be8c69047b7dadc860af68ef0d45b6c70cac52bdbce80747f2673066a5a0"
     },
     {
       "id": "elnunu",
