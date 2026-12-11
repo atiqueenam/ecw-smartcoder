@@ -14,7 +14,7 @@
 // 2.28 (2026-12-11) - 99606 and 96127 are no longer deleted if already on the chart (99606 out of Auto Link's delete list;
 //   96127 kept even with G0444 or no depression/anxiety ICD — still never added). Both now trigger modifier 25 like
 //   95250/95251: Auto Link and Claim Link put 25 on the Preventive (993xx/G0438/G0439/99401) code when it's there, else on the
-//   office-visit code (televisit Auto Link: 95 MOD1 + 25 MOD2 on OV). Claim Link never overwrites a 95. 99051 does not trigger 25. Bronx only.
+//   office-visit code. Normal visits only — televisits keep the existing 95 rule, no 25 from 99606/96127. 99051 does not trigger 25. Bronx only.
 // 2.27 (2026-12-09) - Office visit + Preventive stay together for EVERY insurance: NYCE PPO and EmblemHealth / GHI / HIP /
 //   HealthCare Partners no longer have the office-visit E/M code deleted or skipped when a Preventive visit is on the chart
 //   (OV half of 2.24 removed; their P/C, SM, OB counseling blocks unchanged). Bronx only.
@@ -6321,7 +6321,7 @@ function __smartCoderReadVersion(fallback) {
     // 2.28: 99606 and 96127 trigger the same 25-modifier rule as 95250/95251
     // (25 goes on the office-visit / preventive code, never on these rows).
     // Unlike 9525x, they also put 25 on a Preventive code that is on the
-    // chart without an office-visit code.
+    // chart without an office-visit code. Normal visits only (not televisits).
     const MOD25_TRIGGER_CODES = new Set(['99606', '96127']);
 
     // Preventive (993xx/G0438/G0439) and Preventive Counseling (99401) —
@@ -6359,7 +6359,7 @@ function __smartCoderReadVersion(fallback) {
             .map(r => r.querySelector('td:nth-child(2)')?.textContent.trim().toUpperCase())
             .filter(Boolean);
         const hasMod25Trigger = codesPresent.some(c => MOD25_TRIGGER_CODES.has(c));
-        const has9525x = codesPresent.some(c => CGM_9525X_CODES.has(c)) || hasMod25Trigger;
+        const has9525x = codesPresent.some(c => CGM_9525X_CODES.has(c));
 
         if (getVisitType().toLowerCase().trim() === 'con') {
             // ---- Televisit ----
@@ -6383,7 +6383,9 @@ function __smartCoderReadVersion(fallback) {
         // that preventive/counseling code's mod1 instead — the office-
         // visit code's own modifier is left completely untouched (not
         // set, not cleared) in that case.
-        if (!has9525x) return;
+        // 2.28: 99606/96127 also trigger the 25 here (normal visits only —
+        // televisits keep the 95 rule above unchanged).
+        if (!has9525x && !hasMod25Trigger) return;
 
         const officeVisitRow = cptRows.find(row => {
             const code = (row.querySelector('td:nth-child(2)')?.textContent.trim() || '').toUpperCase();
@@ -7576,14 +7578,21 @@ function __smartCoderReadVersion(fallback) {
     // 2.28: same placement as Auto Link's 25 rule. When 99606 or 96127 is
     // on the claim: office visit + Preventive/99401 -> 25 on the Preventive
     // code's MOD1; office visit only -> 25 on the office visit's MOD1;
-    // Preventive only -> 25 on the Preventive's MOD1. A MOD1 holding 95
-    // (televisit) is never overwritten. 99051 does not trigger this.
+    // Preventive only -> 25 on the Preventive's MOD1. Televisits (any MOD1
+    // 95/93 on the claim) get no 25. 99051 does not trigger this.
     const cl_MOD25_TRIGGER_CODES = new Set(['99606', '96127']);
     const cl_MOD25_OFFICE_VISIT_CODES = new Set(['99211', '99212', '99213', '99214', '99215', '99203']);
 
     function cl_applyModifier25(cptRows) {
         const codeOf = row => (cl_getCPTCode(row) || '').trim().toUpperCase();
         if (!cptRows.some(row => cl_MOD25_TRIGGER_CODES.has(codeOf(row)))) return;
+        // Televisit (any row with MOD1 95/93): leave the existing 95 rule alone, no 25.
+        const isTelevisit = cptRows.some(row => {
+            const m = cl_getCPTMod1Input(row);
+            const v = m ? m.value.trim() : '';
+            return v === '95' || v === '93';
+        });
+        if (isTelevisit) return;
         const officeVisitRow = cptRows.find(row => cl_MOD25_OFFICE_VISIT_CODES.has(codeOf(row)));
         const preventiveRow = cptRows.find(row => PREVENTIVE_OR_COUNSELING_CODES.has(codeOf(row)));
         const target = preventiveRow || officeVisitRow;
