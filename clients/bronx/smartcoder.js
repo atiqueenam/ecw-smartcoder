@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Bronx Health SmartCoder v2.03
 // @namespace    http://tampermonkey.net/
-// @version      2.28
+// @version      2.29
 // @description  Bronx health's dedicated SmartCoder: Coding Snapshot + Patient History (chronic-code highlighting) + Auto-Link with his custom coding rules.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 2.29 (2026-12-21) - Obesity code by BMI: 30-39.99 -> E66.9, 40+ -> E66.01 (E66.09 no longer chosen for BMI 50+; an existing E66.09 is corrected to E66.01).
+//   Analyze correction and the Obesity (OB) button (adult BMI 40+ now adds E66.01; was always E66.9). E66.09 popup removed.
+//   Same change: El Nunu 1.28, Getwell 6.32, Hasan 2.31, Hasnayen 1.67, Highland 1.36, Xcellcare 1.22.
 // 2.28 (2026-12-11) - 99606 and 96127 are no longer deleted if already on the chart (99606 out of Auto Link's delete list;
 //   96127 kept even with G0444 or no depression/anxiety ICD — still never added). Both now trigger modifier 25 like
 //   95250/95251: Auto Link and Claim Link put 25 on the Preventive (993xx/G0438/G0439/99401) code when it's there, else on the
@@ -3435,17 +3438,15 @@ function __smartCoderReadVersion(fallback) {
             if (currentObesityEntries.length) {
                 const bmiNumObesity = parseFloat(bmi);
                 let correctObesityCode = null;
+                // BMI 30-39.99 -> E66.9, 40+ -> E66.01 (E66.09 no longer chosen;
+                // an existing E66.09 is corrected to E66.01).
                 if (bmiNumObesity >= 30 && bmiNumObesity < 40) correctObesityCode = 'E66.9';
-                else if (bmiNumObesity >= 40 && bmiNumObesity < 50) correctObesityCode = 'E66.01';
-                else if (bmiNumObesity >= 50) correctObesityCode = 'E66.09';
+                else if (bmiNumObesity >= 40) correctObesityCode = 'E66.01';
 
                 if (correctObesityCode) {
                     const hasCorrectObesity = currentObesityEntries.some(e => e.code.toUpperCase() === correctObesityCode);
                     if (!hasCorrectObesity) {
                         toAdd.push({ code: correctObesityCode, reason: `BMI ${bmiNumObesity} — correct obesity code`, kind: 'icd' });
-                        if (correctObesityCode === 'E66.09') {
-                            alert(`BMI ${bmiNumObesity} suggests E66.09 (severe/morbid obesity) — this is a sensitive diagnosis usually documented deliberately by the provider. Please double-check before confirming this change.`);
-                        }
                     }
                     currentObesityEntries.forEach(e => {
                         if (e.code.toUpperCase() !== correctObesityCode) {
@@ -8088,7 +8089,8 @@ function __smartCoderReadVersion(fallback) {
             if (bmi == null) { showQuickNotice("Obesity: BMI not found on this page — skipped."); return; }
             const age = getAgeAtDOS(text);
 
-            const codes = ["E66.9"];
+            // Adult BMI 40+ -> E66.01; otherwise E66.9 (as before).
+            const codes = [(age >= 18 && bmi >= 40) ? "E66.01" : "E66.9"];
             const z68 = mapBMIToZ68(bmi, age);
             if (z68) codes.push(z68);
 

@@ -5,7 +5,7 @@
   "hostnames": [
     "ardegl70caebshiqyqapp.ecwcloud.com"
   ],
-  "version": "1.27",
+  "version": "1.28",
   "entry": "smartcoder.js",
   "enabled": true
 }

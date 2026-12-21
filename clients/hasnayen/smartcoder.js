@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hasnayen Medical SmartCoder v1.52
 // @namespace    http://tampermonkey.net/
-// @version      1.66
+// @version      1.67
 // @description  Hasnayen Medical's dedicated SmartCoder: Coding Snapshot + Patient History (chronic-code highlighting) + Auto-Link with their custom coding rules.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -13,6 +13,8 @@
 
 // HASNAYEN CHANGELOG (client-specific; newest first)
 
+// 1.67 (2026-12-21) - Obesity (OB) button: adult BMI 40+ now adds E66.01 (was always E66.9); BMI under 40 still E66.9. Analyze already used 30-39.99 -> E66.9, 40+ -> E66.01.
+//   Same change: Bronx 2.29, El Nunu 1.28, Getwell 6.32, Hasan 2.31, Highland 1.36, Xcellcare 1.22.
 // 1.66 (2026-11-26) - 96127 no longer gets modifier 59: Auto Link / Claim Link stop adding it, and clear a 59 already on its MOD1
 //   (G0444, G0442, 96372, Q0091 still get 59). Same fix: Bronx 2.25 (El Nunu 1.05 already had it).
 // 1.65 (2026-11-19) - Emblem Health / GHI / HIP / HealthCare Partners: Preventive Counseling (99401), Smoking Counseling (99406) and Obesity Counseling (G0447) are not applicable (buttons faded);
@@ -8521,7 +8523,8 @@ function __smartCoderReadVersion(fallback) {
             if (bmi == null) { showQuickNotice("Obesity: BMI not found on this page — skipped."); return; }
             const age = getAgeAtDOS(text);
 
-            const codes = ["E66.9"];
+            // Adult BMI 40+ -> E66.01; otherwise E66.9 (as before).
+            const codes = [(age >= 18 && bmi >= 40) ? "E66.01" : "E66.9"];
             const z68 = mapBMIToZ68(bmi, age);
             if (z68) codes.push(z68);
 

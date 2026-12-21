@@ -5,7 +5,7 @@
   "hostnames": [
     "hcvyfpscdfvjkmhe6dapp.ecwcloud.com"
   ],
-  "version": "1.21",
+  "version": "1.22",
   "entry": "smartcoder.js",
   "enabled": true
 }

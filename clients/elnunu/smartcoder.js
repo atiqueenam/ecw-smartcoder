@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         El Nunu Medical SmartCoder v1.12
 // @namespace    http://tampermonkey.net/
-// @version      1.27
+// @version      1.28
 // @description  El Nunu Medical SmartCoder: Coding Snapshot + Patient History + Analyze/Apply + Auto Link / Claim Link using the DocPro Basic Coding Guidelines (SOP), with direct ICD/CPT injection.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG
+// 1.28 (2026-12-21) - Obesity code by BMI: 30-39.99 -> E66.9, 40+ -> E66.01 (E66.09 no longer chosen for BMI 50+; an existing E66.09 is corrected to E66.01).
+//   Applies to Analyze correction and the Obesity (OB) button. E66.09 popup removed.
+//   Same change: Bronx 2.29, Getwell 6.32, Hasan 2.31, Hasnayen 1.67, Highland 1.36, Xcellcare 1.22.
 // 1.27 (2026-12-07) - Weekend code 99051 is no longer added by Analyze/Apply. If the practice already put 99051 on the chart and the DOS is a
 //   weekend/holiday (Weekend toggle on) with no blocking condition, it is kept; otherwise the existing removal rules still apply. El Nunu only.
 //   F/U visit type: modifier 95 (and televisit POS/logic) was being applied to in-person F/U visits because isTelevisitNow fell back to a loose
@@ -2935,17 +2938,15 @@ function __smartCoderReadVersion(fallback) {
             if (currentObesityEntries.length) {
                 const bmiNumObesity = parseFloat(bmi);
                 let correctObesityCode = null;
+                // BMI 30-39.99 -> E66.9, 40+ -> E66.01 (E66.09 no longer chosen;
+                // an existing E66.09 is corrected to E66.01).
                 if (bmiNumObesity >= 30 && bmiNumObesity < 40) correctObesityCode = 'E66.9';
-                else if (bmiNumObesity >= 40 && bmiNumObesity < 50) correctObesityCode = 'E66.01';
-                else if (bmiNumObesity >= 50) correctObesityCode = 'E66.09';
+                else if (bmiNumObesity >= 40) correctObesityCode = 'E66.01';
 
                 if (correctObesityCode) {
                     const hasCorrectObesity = currentObesityEntries.some(e => e.code.toUpperCase() === correctObesityCode);
                     if (!hasCorrectObesity) {
                         toAdd.push({ code: correctObesityCode, reason: `BMI ${bmiNumObesity} — correct obesity code`, kind: 'icd' });
-                        if (correctObesityCode === 'E66.09') {
-                            alert(`BMI ${bmiNumObesity} suggests E66.09 (severe/morbid obesity) — this is a sensitive diagnosis usually documented deliberately by the provider. Please double-check before confirming this change.`);
-                        }
                     }
                     currentObesityEntries.forEach(e => {
                         if (e.code.toUpperCase() !== correctObesityCode) {
@@ -7605,13 +7606,9 @@ function __smartCoderReadVersion(fallback) {
             }
 
             // Same BMI-threshold rule Analyze uses to correct an existing
-            // obesity code: 30-39.9 -> E66.9, 40-49.9 -> E66.01, 50+ -> E66.09.
+            // obesity code: 30-39.99 -> E66.9, 40+ -> E66.01.
             let obesityCode = 'E66.9';
-            if (bmi >= 50) obesityCode = 'E66.09';
-            else if (bmi >= 40) obesityCode = 'E66.01';
-            if (obesityCode === 'E66.09') {
-                alert(`BMI ${bmi} suggests E66.09 (severe/morbid obesity) — this is a sensitive diagnosis usually documented deliberately by the provider. Please double-check before confirming this change.`);
-            }
+            if (bmi >= 40) obesityCode = 'E66.01';
 
             const codes = [obesityCode];
             const z68 = mapBMIToZ68(bmi, age);
