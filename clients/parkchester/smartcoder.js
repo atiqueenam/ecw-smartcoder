@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.13
+// @name         Parkchester SmartCoder v1.14
 // @namespace    http://tampermonkey.net/
-// @version      1.13
+// @version      1.14
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,10 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.14 (2026-12-28) - Depression: the result code (G8510/G8431 + Z13.31) is used whenever the PHQ is documented, with or
+//   without a date. The annual code is added on any visit type only when "ANNUAL DEPRESSION SCREENING: <DOS>" is dated today
+//   and neither G0444 nor 3725F was billed earlier this year: G0444, or 3725F for Medicaid/Medicare/UHC. Not dated today, or
+//   already billed this year -> no annual code (G0444/3725F removed if on the chart; no 3725F fallback for a used G0444).
 // 1.13 (2026-12-28) - BP qualifiers (3074F/3075F + 3078F/3079F) have no once-a-year limit: billed at every encounter with
 //   I10 and both values under 140/90, even if a BP qualifier was billed earlier this year.
 // 1.12 (2026-12-28) - Fixes from a read-only review of live charts:
@@ -2634,8 +2638,9 @@ function __smartCoderReadVersion(fallback) {
         const { hasTob, hasSocialNeeds } = flags;
         // Parkchester 1.07: depression/alcohol screening only when dated today and
         // not already billed this year (see pkAnnualScreeningGate).
+        // 1.14: the depression RESULT code (G8510/G8431 + Z13.31) no longer needs a
+        // date — only the annual code (G0444/3725F) does (see below).
         const pkScreenGate = pkAnnualScreeningGate(text, flags.socText);
-        if (!pkScreenGate.dep.ok) hasDep = null;
         if (!pkScreenGate.alc.ok) hasAlc = null;
 
         // Raw CPT codes currently on the chart — read early so preventive
@@ -2959,14 +2964,24 @@ function __smartCoderReadVersion(fallback) {
         // gets G0444 when billable, otherwise 3725F — G0444 already billed this
         // calendar year (patient history), or Medicaid/Medicare/UHC (never
         // G0444). G0444 and 3725F are never kept together (see below).
+        // Parkchester 1.14: annual depression code, on ANY visit type —
+        //   "ANNUAL DEPRESSION SCREENING: <DOS>" and neither G0444 nor 3725F billed
+        //   earlier this year -> G0444 (3725F for Medicaid/Medicare/UHC);
+        //   not dated today, or already billed this year -> no annual code (only
+        //   the G8510/G8431 result code + Z13.31 stay).
+        let pkDepAnnualReason = null;
+        if (age >= 12 && hasDep !== null) {
+            const depAnnualUsed = ['G0444', '3725F'].find(c => codeUsedInYear(c, getCurrentDosYear()));
+            if (!pkScreenGate.dep.ok) pkDepAnnualReason = `${pkScreenGate.dep.reason} — only the result code is used`;
+            else if (depAnnualUsed) pkDepAnnualReason = `Annual depression code ${depAnnualUsed} already billed this year — only the result code is used`;
+            else if (annualGCodesEligible(insurance)) desired.set('G0444', 'Annual depression screening dated today');
+            else desired.set('3725F', 'Annual depression screening dated today — Medicaid/Medicare/UHC use 3725F (no G0444)');
+        } else {
+            pkDepAnnualReason = 'No depression screening result documented';
+        }
         if (hasPreventiveVisit) {
             const dosYear = getCurrentDosYear();
             const gEligible = annualGCodesEligible(insurance);
-            if (age >= 12 && hasDep !== null) {
-                if (!gEligible) desired.set('3725F', 'Depression screening — Medicaid/Medicare/UHC use 3725F (no G0444)');
-                else if (codeUsedInYear('G0444', dosYear)) desired.set('3725F', 'Depression screening — G0444 already billed this year, using 3725F instead');
-                else desired.set('G0444', 'Annual depression screening (once/year, preventive visit)');
-            }
             if (gEligible && age >= 18 && hasAlc !== null && !codeUsedInYear('G0442', dosYear)) {
                 desired.set('G0442', 'Annual alcohol screening (once/year, preventive visit)');
             }
@@ -2978,7 +2993,6 @@ function __smartCoderReadVersion(fallback) {
         // so they are queued here and removed right after toDelete is created.
         const pkScreenRemove = new Map(); // code -> reason
         [
-            { g: pkScreenGate.dep, codes: ['G0444', '3725F', 'G8510', 'G8431'] },
             { g: pkScreenGate.alc, codes: ['G0442', 'G9622', 'G9621'] }
         ].forEach(({ g, codes }) => {
             if (g.ok) return;
@@ -2987,6 +3001,9 @@ function __smartCoderReadVersion(fallback) {
                 exclusionReasons.set(code, g.reason);
                 if (code === 'G0444' || code === 'G0442' || code === '3725F') pkScreenRemove.set(code, g.reason);
             });
+        });
+        if (pkDepAnnualReason) ['G0444', '3725F'].forEach(code => {
+            if (!desired.has(code)) { exclusionReasons.set(code, pkDepAnnualReason); pkScreenRemove.set(code, pkDepAnnualReason); }
         });
 
         // ---- Diff against current chart ----
