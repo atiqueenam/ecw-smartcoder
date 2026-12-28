@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.09
+// @name         Parkchester SmartCoder v1.11
 // @namespace    http://tampermonkey.net/
-// @version      1.09
+// @version      1.11
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,16 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.11 (2026-12-28) - Analyze suggests the Preventive bundle when none is on the chart, Preventive is allowed for this visit (visit
+//   type NP/CPE EXAM/NPCPE/ANN, once a year, vitals, not televisit) and the CC or HPI says preventive / annual well / annual physical /
+//   annual exam / well visit / complete physical (the Screening checklist's "*CPE VISIT: date" is ignored). Proposed: preventive E&M
+//   by age and new/established (G0438/G0439 for Medicare/VNS), Z00.01/Z00.121 or Z00.00/Z00.129, Z71.3, Z71.82/Z71.89; the same run
+//   treats the visit as Preventive (Z68, 3008F + BMI G-code, G0444/3725F, G0442, office-visit rules). Not suggested while history loads.
+//   Any Preventive visit (on the chart or suggested) now also gets its bundle ICDs from Analyze: correct Z00 variant, Z71.3 and
+//   Z71.82/Z71.89 added when missing, wrong variants removed (before, only the PV button added them).
+// 1.10 (2026-12-28) - BP now read from Parkchester's vitals format "BP: 123 /88 mm Hg" (space before the slash). Before, the BP
+//   was never found here, so no BP codes were added and the high-BP rule (Analyze, Auto Link, snapshot) could not apply.
+//   BMI CPTs (3008F + G8417/G8418/G8420): every Preventive visit with a BMI, I10 no longer required (only BP needs I10).
 // 1.09 (2026-12-28) - Insurance read from the patient header's primary insurance (span[ng-bind="patientobj.insurance"], the
 //   "Billing Details  Ins:" line). Parkchester progress notes have no "Insurance:" line, so the old whole-page fallback could
 //   pick up unrelated text, e.g. a non-Healthfirst patient read as Healthfirst and given 1036F/1000F. Tobacco rule itself
@@ -2589,7 +2599,7 @@ function __smartCoderReadVersion(fallback) {
     function computeAnalysis() {
         const text = getEncounterText();
         const insurance = parseInsuranceFromPage(text);
-        const bp = snapshotExtract(text, /BP:\s*(\d{2,3}\/\s*\d{2,3})/i);
+        const bp = snapshotExtract(text, /BP:\s*(\d{2,3}\s*\/\s*\d{2,3})/i).replace(/\s+/g, ''); // 1.10: "123 /88" allowed
         const bmi = snapshotExtract(text, /BMI:\s*(\d{1,3}(?:\.\d{1,2})?)/i);
         const bmiPercentile = snapshotExtract(text, /BMI\s*%:\s*(\d{1,3}(?:\.\d{1,2})?)\s*%/i);
         const age = getAgeAtDOS(text) ?? 0;
@@ -2648,7 +2658,27 @@ function __smartCoderReadVersion(fallback) {
         // year, televisit, etc.) an already-present preventive code no
         // longer counts for downstream bundle logic; the code itself is
         // deleted below, right alongside its linked ICDs.
-        const hasPreventiveVisit = hasPreventiveVisitRaw && !gating.pv.disabled;
+        // Parkchester 1.11: no preventive code yet, Preventive allowed for this
+        // visit (gating: visit type, once/year, vitals, not televisit) and the
+        // CC or HPI says preventive / annual well / annual physical / well
+        // visit -> the Preventive bundle is proposed in this Analyze run, and
+        // every Preventive-dependent rule below treats the visit as Preventive.
+        const pkPreventiveSuggestion = (() => {
+            if (hasPreventiveVisitRaw || gating.pv.disabled || age == null || age <= 0) return null;
+            const histApi = window.__ecwPatientHistory;
+            if (!histApi || !histApi.getData || (histApi.isLoading && histApi.isLoading())) return null; // new/established unknown yet
+            const cc = getChiefComplaintTextFast(text);
+            const hpiM = text.match(/\bHPI\s*:([\s\S]*?)(?=\n\s*(?:ROS|Review of Systems|Medical History|Surgical History|Family History|Social History|Objective|Vitals|Examination|Physical Examination|Assessment)\s*:|$)/i);
+            const hpi = (hpiM ? hpiM[1] : '').replace(/\*\s*CPE\s+VISIT\s*:[^*\n]*/gi, ' ');
+            const re = /\bpreventive\b|\bannual\s+(?:well|physical|check[\s-]?up)\b|\bannual\s+(?:exam|visit)\b(?!\s*:?\s*\d)|\bwell(?:ness)?\s+(?:visit|exam|check)\b|\bcomplete\s+physical\b/i;
+            const m = (cc + '\n' + hpi).match(re);
+            if (!m) return null;
+            const established = isEstablishedPatient();
+            const awv = isVNSChoiceIns(insurance) || isAnyMedicareIns(insurance);
+            const code = awv ? (established ? 'G0439' : 'G0438') : mapAgeToPreventiveCPT(age, established);
+            return code ? { code, established, awv, phrase: m[0] } : null;
+        })();
+        const hasPreventiveVisit = (hasPreventiveVisitRaw || !!pkPreventiveSuggestion) && !gating.pv.disabled;
 
         // ---- Quick-action gating cleanup ----
         // Whenever PV/PC/SM/OB is faded, delete that bundle's own CPT code
@@ -2749,11 +2779,10 @@ function __smartCoderReadVersion(fallback) {
                 if (pedZ68Row) correctZ68Ped = pedZ68Row.code.toUpperCase();
             }
         }
-        // Parkchester 1.06: BMI CPTs (3008F + G8417/G8418/G8420) need BOTH a
-        // preventive visit AND I10 on the ICD list; otherwise they stay out of
-        // `desired` and any already on the chart is removed (MANAGED_CODES).
-        const hasI10ForBMI = getICDRows().some(r => r.code.toUpperCase() === 'I10');
-        if (bmi && hasPreventiveVisit && hasI10ForBMI && age != null) {
+        // Parkchester 1.10: BMI CPTs (3008F + G8417/G8418/G8420) on every
+        // preventive visit with a BMI — I10 is NOT required (only the BP codes
+        // need I10). 1.06's I10 requirement removed.
+        if (bmi && hasPreventiveVisit && age != null) {
             if (age >= 18) {
                 desired.set('3008F', 'BMI documented (preventive visit)');
                 const bmiNum = parseFloat(bmi);
@@ -2764,7 +2793,7 @@ function __smartCoderReadVersion(fallback) {
                 desired.set(PEDIATRIC_BMI_Z_TO_GCODE[correctZ68Ped], `Pediatric BMI percentile ${bmiPercentile ? bmiPercentile + '%' : correctZ68Ped} (preventive visit)`);
             }
         }
-        // If no preventive visit (or no I10) is present, 3008F/G8417/G8418/G8420 are
+        // If no preventive visit is present, 3008F/G8417/G8418/G8420 are
         // left out of `desired` entirely — MANAGED_CODES diff below will
         // flag any of them already on the chart for removal.
 
@@ -2973,6 +3002,38 @@ function __smartCoderReadVersion(fallback) {
             if (!currentCodes.has(code)) toAdd.push({ code, reason, kind: 'cpt' });
         });
 
+        // Parkchester 1.11: proposed Preventive bundle (same codes as the PV
+        // quick action): preventive E&M (or G0438/G0439 for Medicare/VNS),
+        // Z00.01/Z00.121 (with a problem dx) or Z00.00/Z00.129 (without),
+        // Z71.3 and Z71.82/Z71.89. Z68 and 3008F/BMI G-code come from the
+        // regular rules (hasPreventiveVisit is already true for them).
+        const pkPreventiveIcdAdds = [];
+        if (pkPreventiveSuggestion) {
+            const sug = pkPreventiveSuggestion;
+            const why = `CC/HPI says "${sug.phrase}" — Preventive not yet added`;
+            if (sug.awv) toAdd.unshift({ code: sug.code, reason: `${why} (Medicare AWV, ${sug.established ? 'established' : 'new'})`, kind: 'cpt' });
+            else toAdd.unshift({ code: sug.code, reason: `${why} (${sug.established ? 'established' : 'new'} patient, age ${age})`, kind: 'em', emCategory: 'Preventive Medicine', emIsNewPatient: !sug.established });
+        }
+        // Parkchester 1.11: every Preventive visit (on the chart or suggested)
+        // carries its bundle ICDs — the correct Z00 variant, Z71.3 and the
+        // correct Z71.82/Z71.89 — added when missing, wrong variants removed.
+        if (hasPreventiveVisit && age != null && age > 0) {
+            const icdNowPv = getICDGridEntriesFast();
+            const hasDxPv = icdNowPv.some(e => !/^Z/i.test(e.code));
+            const wellCode = hasDxPv ? (age >= 18 ? 'Z00.01' : 'Z00.121') : (age >= 18 ? 'Z00.00' : 'Z00.129');
+            const z71Code = determineZ71CodeFast(age, gender, getChiefComplaintTextFast(text), icdNowPv);
+            const icdCodesNowPv = icdNowPv.map(e => e.code.toUpperCase());
+            [wellCode, 'Z71.3', z71Code].forEach(c => {
+                if (c && !icdCodesNowPv.includes(c) && !toAdd.some(a => a.code === c)) {
+                    toAdd.push({ code: c, reason: pkPreventiveSuggestion ? 'Preventive bundle (suggested from CC/HPI)' : 'Preventive bundle ICD missing', kind: 'icd' });
+                    pkPreventiveIcdAdds.push(c);
+                }
+            });
+            // wrong well-visit variant / opposite Z71.8x already on the chart
+            pkPreventiveIcdAdds.wrongIcds = ['Z00.01', 'Z00.121', 'Z00.00', 'Z00.129', 'Z71.82', 'Z71.89']
+                .filter(c => c !== wellCode && c !== z71Code);
+        }
+
         // ---- Screening ICDs: whenever depression or alcohol screening is
         // documented — positive OR negative, doesn't matter — propose the
         // corresponding screening ICD. These go through the same
@@ -3024,6 +3085,13 @@ function __smartCoderReadVersion(fallback) {
         }
 
         const toDelete = [...gatedBundleCPTDeletes];
+        if (pkPreventiveIcdAdds.wrongIcds) {
+            getICDRows().forEach(e => {
+                if (pkPreventiveIcdAdds.wrongIcds.includes(e.code.toUpperCase()) && !toDelete.some(d => d.row === e.row)) {
+                    toDelete.push({ code: e.code, row: e.row, kind: 'icd', reason: 'Wrong Preventive bundle ICD — replaced by the correct one' });
+                }
+            });
+        }
 
         // Parkchester 1.08: queued screening removals (not dated today), then
         // G0444 and 3725F never together (whichever this run chose stays).
@@ -5881,7 +5949,7 @@ function __smartCoderReadVersion(fallback) {
         const hasHTNMeasureAL = cptCodesPresentAL.includes('3077F') || cptCodesPresentAL.includes('3080F');
         // Parkchester 1.08: a high reading (systolic >=140 or diastolic >=90)
         // means no BP qualifier at all — same rule as Analyze.
-        const bpTextAL = snapshotExtract(getEncounterText(), /BP:\s*(\d{2,3}\/\s*\d{2,3})/i);
+        const bpTextAL = snapshotExtract(getEncounterText(), /BP:\s*(\d{2,3}\s*\/\s*\d{2,3})/i).replace(/\s+/g, ''); // 1.10
         const [bpSysAL, bpDiaAL] = bpTextAL ? bpTextAL.split('/').map(n => parseInt(n)) : [NaN, NaN];
         const bpHighAL = (!isNaN(bpSysAL) && bpSysAL >= 140) || (!isNaN(bpDiaAL) && bpDiaAL >= 90);
         const deleteHTNQualifiersAL = !hasI10AL || hasHTNMeasureAL || bpHighAL;
@@ -8324,7 +8392,7 @@ function __smartCoderReadVersion(fallback) {
         const ccRaw = text.match(/Chief Complaint\(s\)\s*:?\s*([\s\S]+?)(?=\n\s*\n|\n\s*(?:Subjective|Objective|HPI|History|Assessment|Plan|Review|Physical|Vital|Social|Family|Medical|Surgical)\b|$)/i);
         const ccLines = ccRaw ? ccRaw[1].split(/\r?\n/).map(l => l.replace(/^[\s•\-\*·]+/, '').trim()).filter(Boolean) : [];
 
-        const bp = snapshotExtract(text, /BP:\s*(\d{2,3}\/\s*\d{2,3})/i);
+        const bp = snapshotExtract(text, /BP:\s*(\d{2,3}\s*\/\s*\d{2,3})/i).replace(/\s+/g, ''); // 1.10: "123 /88" allowed
         let bmi = snapshotExtract(text, /BMI:\s*(\d{1,3}(?:\.\d{1,2})?)/i);
         let bmiPercentile = snapshotExtract(text, /BMI\s*%:\s*(\d{1,3}(?:\.\d{1,2})?)\s*%/i);
 
