@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T04:27:18.614Z",
+  "generatedAt": "2026-12-28T04:28:06.571Z",
   "clients": [
     {
       "id": "bronx",
@@ -66,7 +66,7 @@
       ],
       "version": "1.36",
       "file": "clients/highland-medical/smartcoder.js",
-      "sha256": "7d419f7fff8982a79fc85fc77254884b9e66ffe1d8ebd3f535a3a66e7b656e0e"
+      "sha256": "2691dd7e73d09db24b65412736462a527e946946c74b9b7782e779ff0022d25f"
     },
     {
       "id": "parkchester",
@@ -77,7 +77,7 @@
       ],
       "version": "1.02",
       "file": "clients/parkchester/smartcoder.js",
-      "sha256": "aa0de3d8696337efc72d9007ed98ece8a15e93b0bdd1a9afbf2d1c92392e8a17"
+      "sha256": "c1279d871501a5b44d37f5454d0d32c92595dcfd7c9a1c4912d21730f4977722"
     },
     {
       "id": "xcellcare",
