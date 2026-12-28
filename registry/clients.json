@@ -1,10 +1,6 @@
 {
   "schemaVersion": 1,
-<<<<<<< HEAD
-  "generatedAt": "2026-12-28T05:03:20.841Z",
-=======
-  "generatedAt": "2026-12-28T04:28:06.571Z",
->>>>>>> b53a5cfc3dc0fa248210d4a71be11bb23459712e
+  "generatedAt": "2026-12-28T05:08:42.103Z",
   "clients": [
     {
       "id": "bronx",
@@ -81,11 +77,7 @@
       ],
       "version": "1.07",
       "file": "clients/parkchester/smartcoder.js",
-<<<<<<< HEAD
-      "sha256": "5acbceaabf2faebf113373d7f19ff0d2d7bf7811b3b784f2a1e3b5934160060e"
-=======
-      "sha256": "c1279d871501a5b44d37f5454d0d32c92595dcfd7c9a1c4912d21730f4977722"
->>>>>>> b53a5cfc3dc0fa248210d4a71be11bb23459712e
+      "sha256": "05456dad195dd800cc67e83b48457855b88786e45e3cc381f26fe7ab432eb289"
     },
     {
       "id": "xcellcare",
