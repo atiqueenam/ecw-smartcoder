@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         eCW SmartCoder by ATQ
 // @namespace    https://github.com/atiqueenam/ecw-smartcoder
-// @version      1.2.9
+// @version      1.3.0
 // @description  Selects, caches, verifies, and runs the configured SmartCoder client.
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -19,7 +19,7 @@
   "use strict";
 
   // Keep in sync with @version above.
-  const LOADER_VERSION = "1.2.9";
+  const LOADER_VERSION = "1.3.0";
   console.info(`eCW SmartCoder Loader v${LOADER_VERSION}: userscript started.`);
 
   const REPOSITORY_RAW = "https://raw.githubusercontent.com/atiqueenam/ecw-smartcoder/main/";
@@ -553,7 +553,20 @@
     console.info(`eCW SmartCoder Loader: registry ready with ${registry.clients.length} clients.`);
 
     let selected = selectedClientId();
-    const detectedClient = clientForCurrentHostname();
+    let detectedClient = clientForCurrentHostname();
+    // 1.3.0: the saved registry may predate a newly added client (it is only
+    // refreshed on a browser reload). If it knows no client for this site, or
+    // not the saved one, download it once more before giving up.
+    const savedClientMissing = selected && !registry.clients.some(item => item.id === selected);
+    if (!shouldRefresh && ((!selected && !detectedClient) || savedClientMissing)) {
+      try {
+        registry = await downloadRegistry();
+        detectedClient = clientForCurrentHostname();
+        console.info(`eCW SmartCoder Loader: registry refreshed for ${location.hostname} (${registry.clients.length} clients).`);
+      } catch (error) {
+        console.warn("eCW SmartCoder Loader: could not refresh the registry.", error);
+      }
+    }
     if (!selected && detectedClient) {
       selected = detectedClient.id;
       writeStorage(STORAGE.selectedClient, selected);
