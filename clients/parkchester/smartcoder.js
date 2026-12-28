@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.07
+// @name         Parkchester SmartCoder v1.09
 // @namespace    http://tampermonkey.net/
-// @version      1.07
+// @version      1.09
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,23 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.09 (2026-12-28) - Insurance read from the patient header's primary insurance (span[ng-bind="patientobj.insurance"], the
+//   "Billing Details  Ins:" line). Parkchester progress notes have no "Insurance:" line, so the old whole-page fallback could
+//   pick up unrelated text, e.g. a non-Healthfirst patient read as Healthfirst and given 1036F/1000F. Tobacco rule itself
+//   unchanged and same as every client: 1036F/1000F only for Healthfirst, otherwise G9275/G9276.
+// 1.08 (2026-12-28) - Fixes after first Parkchester use:
+//   (1) Analyze crash: 1.07 used toDelete before it was declared whenever a screening code was on the chart, so Analyze
+//       stopped (no Z13.31/Z13.9, nothing else proposed). Removals are now queued and applied after toDelete exists.
+//   (2) Screening date gate is date-only: once-a-year applies only to G0444/G0442. Depression gets G0444 when billable,
+//       otherwise 3725F (G0444 already billed this year, or Medicaid/Medicare/UHC) — same rule as Highland 1.26; never both.
+//       Auto Link no longer deletes 3725F. Z13.31/Z13.9 follow the screening codes that stay on the chart.
+//   (3) Office visit: Parkchester visit types mapped (NP/NPCPE new; OV, F/U, SamedayApt, WI, COMPLEX, CPE EXAM, ANN, Virtual,
+//       tele visits established). Before, only Hasan's NP/ESTPT matched, so established visits got no E&M. With a
+//       Preventive visit, an office visit needs a problem dx (not F17/E53-56/D51/E66/Z), as in the other clients.
+//   (4) Televisit = visit type contains "tele" (was 98012 or the word in the note). Televisit modifiers in Auto/Claim Link
+//       still follow 98012 on the claim.
+//   (5) High BP (systolic >=140 or diastolic >=90): no BP qualifier at all — Auto Link now also deletes 3074F/3075F/3078F/
+//       3079F in that case and the snapshot shows no BP code (Analyze already added neither).
 // 1.07 (2026-12-28) - Annual screening dates: depression (G0444 + G8510/G8431 + Z13.31) and alcohol (G0442 + G9622/G9621 + Z13.9)
 //   are billed only when the Screening checklist date ("ANNUAL DEPRESSION/ALCOHOL SCREENING: mm-dd-yyyy"; for alcohol also the
 //   date on "Alcohol Use : ... mm-dd-yyyy") is TODAY and none of those codes is in this year's patient history. Not dated today,
@@ -1145,6 +1162,16 @@ function __smartCoderReadVersion(fallback) {
         const fromHistory = getInsuranceFromHistoryForCurrentDos();
         if (fromHistory) return fromHistory;
 
+        // Parkchester 1.09: progress notes here have no "Insurance:" line, so
+        // the generic fallbacks below could pick up "Insurance:" text from an
+        // unrelated panel (e.g. a non-Healthfirst patient read as Healthfirst).
+        // Use the patient header's primary insurance ("Billing Details  Ins:").
+        const pkHeaderIns = document.querySelector('span[ng-bind="patientobj.insurance"]');
+        if (pkHeaderIns) {
+            const name = cleanInsuranceNameSnap(cleanInsuranceTextSnap(pkHeaderIns.textContent || ''));
+            if (name) return name;
+        }
+
         const cells = document.querySelectorAll("tr.PatientData td, tr.PtData td");
         for (const cell of cells) {
             const raw = cell.textContent || "";
@@ -1711,9 +1738,10 @@ function __smartCoderReadVersion(fallback) {
     // done, e.g. "* ANNUAL DEPRESSION SCREENING: 12-24-2026" / "* ANNUAL ALCOHOL
     // SCREENING: 12-24-2026". Alcohol may instead carry the date on the Social
     // History line ("Alcohol Use : Denies ETOH. 12-24-2026").
-    // A screening is billed only when it is dated TODAY (the DOS) AND none of its
-    // codes was billed in a prior encounter this calendar year (patient history).
-    // Otherwise its codes are not added and any already on the chart are removed.
+    // 1.08: a screening is billed only when it is dated TODAY (the DOS); otherwise
+    // its codes are not added and any already on the chart are removed. The
+    // once-a-year limit (patient history) applies only to G0444/G0442 — see the
+    // annual screening block in computeAnalysis (3725F replaces a used G0444).
     function pkParseScreenDate(str) {
         const m = (str || '').match(/\b(\d{1,2})\s*[-\/]\s*(\d{1,2})\s*[-\/]\s*(\d{2,4})\b/);
         if (!m) return null;
@@ -1722,7 +1750,6 @@ function __smartCoderReadVersion(fallback) {
         return { y, mo: parseInt(m[1], 10), d: parseInt(m[2], 10) };
     }
     function pkAnnualScreeningGate(text, socText) {
-        const year = getCurrentDosYear();
         const dos = getCurrentDosDate();
         const depM = (text || '').match(/ANNUAL\s+DEPRESSION\s+SCREENING\s*:\s*([^*\n]{0,30})/i);
         const depDate = depM ? pkParseScreenDate(depM[1]) : null;
@@ -1732,18 +1759,16 @@ function __smartCoderReadVersion(fallback) {
             const alcLine = pkSocialAnswer(socText, /\bAlcohol\s+Use\s*:\s*([^\n]+)/i);
             if (alcLine) alcDate = pkParseScreenDate(alcLine);
         }
-        const gate = (date, label, codes) => {
+        const gate = (date, label) => {
             if (!date) return { ok: false, reason: `${label}: no date in the Screening section` };
             if (date.y !== dos.getFullYear() || date.mo !== dos.getMonth() + 1 || date.d !== dos.getDate()) {
                 return { ok: false, reason: `${label} dated ${date.mo}/${date.d}/${date.y}, not today` };
             }
-            const used = codes.find(c => codeUsedInYear(c, year));
-            if (used) return { ok: false, reason: `${label} already billed this year (${used} in history)` };
             return { ok: true, reason: '' };
         };
         return {
-            dep: gate(depDate, 'Annual depression screening', ['G0444', 'G8510', 'G8431']),
-            alc: gate(alcDate, 'Annual alcohol screening', ['G0442', 'G9622', 'G9621', '3016F'])
+            dep: gate(depDate, 'Annual depression screening'),
+            alc: gate(alcDate, 'Annual alcohol screening')
         };
     }
 
@@ -2598,7 +2623,7 @@ function __smartCoderReadVersion(fallback) {
         // mentioned in the HPI). Computed early because it also gates
         // whether any Preventive/Preventive-Counseling bundle (CPT +
         // linked ICDs) is allowed to remain on the chart below.
-        const isTelevisitNote = mentionsTelevisit(flags.hpiText) || rawCPTCodeSet.has('98012');
+        const isTelevisitNote = pkIsTeleVisitType(); // Parkchester 1.08: visit type contains "tele"
 
         // Single source of truth for whether each of the 4 quick-action
         // buttons (PV/PC/SM/OB) is currently allowed to fire — same
@@ -2685,7 +2710,7 @@ function __smartCoderReadVersion(fallback) {
         // toggle just changes what the next Analyze run will propose. ----
         const isUHCFamilyForWeekend = isUHCInsurance(insurance);
         if (isWeekendEnabled()) {
-            const isTelevisitForWeekend = rawCPTCodeSet.has('98012') || mentionsTelevisit(flags.hpiText);
+            const isTelevisitForWeekend = pkIsTeleVisitType(); // Parkchester 1.08
             const has9CodeExceptExempt = rawCPTCodesNow.some(c =>
                 /^9/.test(c) && c !== '99000' && c !== '99051' && !OFFICE_VISIT_EM_CODES.includes(c));
             const weekendBlocked = has9CodeExceptExempt ||
@@ -2891,30 +2916,37 @@ function __smartCoderReadVersion(fallback) {
         // Only when a preventive visit is present on this chart.
         // Still skipped for Medicaid/Medicare/UHC and gated to once/year.
         // Rule 19 age gates apply here too.
-        if (hasPreventiveVisit && annualGCodesEligible(insurance)) {
+        // Parkchester 1.08 (same rule as Highland 1.26): depression screening
+        // gets G0444 when billable, otherwise 3725F — G0444 already billed this
+        // calendar year (patient history), or Medicaid/Medicare/UHC (never
+        // G0444). G0444 and 3725F are never kept together (see below).
+        if (hasPreventiveVisit) {
             const dosYear = getCurrentDosYear();
-            if (age >= 12 && hasDep !== null && !codeUsedInYear('G0444', dosYear)) {
-                desired.set('G0444', 'Annual depression screening (once/year, preventive visit)');
+            const gEligible = annualGCodesEligible(insurance);
+            if (age >= 12 && hasDep !== null) {
+                if (!gEligible) desired.set('3725F', 'Depression screening — Medicaid/Medicare/UHC use 3725F (no G0444)');
+                else if (codeUsedInYear('G0444', dosYear)) desired.set('3725F', 'Depression screening — G0444 already billed this year, using 3725F instead');
+                else desired.set('G0444', 'Annual depression screening (once/year, preventive visit)');
             }
-            if (age >= 18 && hasAlc !== null && !codeUsedInYear('G0442', dosYear)) {
+            if (gEligible && age >= 18 && hasAlc !== null && !codeUsedInYear('G0442', dosYear)) {
                 desired.set('G0442', 'Annual alcohol screening (once/year, preventive visit)');
             }
         }
 
-        // Parkchester 1.07: annual screening not dated today / already billed this
-        // year -> remove its codes already on the chart, with the reason.
+        // Parkchester 1.07/1.08: annual screening not dated today -> none of its
+        // codes is added. G8510/G8431/G9622/G9621 on the chart are removed by the
+        // MANAGED_CODES diff (with this reason); G0444/G0442/3725F are not managed,
+        // so they are queued here and removed right after toDelete is created.
+        const pkScreenRemove = new Map(); // code -> reason
         [
-            { g: pkScreenGate.dep, codes: ['G0444', 'G8510', 'G8431'] },
+            { g: pkScreenGate.dep, codes: ['G0444', '3725F', 'G8510', 'G8431'] },
             { g: pkScreenGate.alc, codes: ['G0442', 'G9622', 'G9621'] }
         ].forEach(({ g, codes }) => {
             if (g.ok) return;
             codes.forEach(code => {
                 desired.delete(code);
                 exclusionReasons.set(code, g.reason);
-                if ((code === 'G0444' || code === 'G0442') && rawCPTCodesNow.includes(code) && !toDelete.some(d => d.code === code)) {
-                    const row = getCPTRowByCode(code);
-                    if (row) toDelete.push({ code, row, kind: 'cpt', reason: g.reason });
-                }
+                if (code === 'G0444' || code === 'G0442' || code === '3725F') pkScreenRemove.set(code, g.reason);
             });
         });
 
@@ -2976,9 +3008,11 @@ function __smartCoderReadVersion(fallback) {
 
         const DEPRESSION_SCREENING_CPTS = ['G8510', 'G8431', 'G0444', '3725F'];
         const ALCOHOL_SCREENING_CPTS = ['G9622', 'G9621', 'G0442', 'H0049', '99408'];
-        // Parkchester 1.07: a screening CPT that is being deleted this run no longer
-        // keeps Z13.31/Z13.9 on the chart.
-        const pkScreenCptKept = c => (currentCodes.has(c) && !toDelete.some(d => d.code === c)) || desired.has(c);
+        // Parkchester 1.08: a screening CPT that is being removed this run (not
+        // dated today, or a managed code no longer wanted) no longer keeps
+        // Z13.31/Z13.9 on the chart. (toDelete does not exist yet here.)
+        const pkScreenCptKept = c => desired.has(c) ||
+            (currentCodes.has(c) && !pkScreenRemove.has(c) && !(MANAGED_CODES.has(c) && !desired.has(c)));
         const hasDepressionScreeningCpt = DEPRESSION_SCREENING_CPTS.some(pkScreenCptKept);
         const hasAlcoholScreeningCpt = ALCOHOL_SCREENING_CPTS.some(pkScreenCptKept);
         const currentICDCodesForScreening = getICDGridEntriesFast().map(e => e.code.toUpperCase());
@@ -2990,6 +3024,20 @@ function __smartCoderReadVersion(fallback) {
         }
 
         const toDelete = [...gatedBundleCPTDeletes];
+
+        // Parkchester 1.08: queued screening removals (not dated today), then
+        // G0444 and 3725F never together (whichever this run chose stays).
+        {
+            const pkDropCode = (code, reason) => {
+                if (rawCPTCodesNow.includes(code) && !toDelete.some(d => d.code === code)) {
+                    const row = getCPTRowByCode(code);
+                    if (row) toDelete.push({ code, row, kind: 'cpt', reason });
+                }
+            };
+            pkScreenRemove.forEach((reason, code) => pkDropCode(code, reason));
+            if (desired.has('G0444')) pkDropCode('3725F', 'G0444 billed for depression screening — 3725F not used with it');
+            else if (desired.has('3725F')) pkDropCode('G0444', '3725F billed for depression screening — G0444 not used with it');
+        }
 
         // ---- Depression/alcohol screening ICD cleanup: Z13.31 or Z13.9
         // (or Z13.89) on the chart with no matching screening CPT means
@@ -3248,7 +3296,11 @@ function __smartCoderReadVersion(fallback) {
             for (let i = toAdd.length - 1; i >= 0; i--) {
                 if (OFFICE_VISIT_EM_CODES.includes(toAdd[i].code)) toAdd.splice(i, 1);
             }
-        } else if (visitCategory && !(isNycePPOForOV && hasPreventiveVisit)) {
+        } else if (visitCategory && !(isNycePPOForOV && hasPreventiveVisit) &&
+                   !(hasPreventiveVisit && !getICDRows().some(e => !/^(?:F17|E5[3-6]|D51|E66|Z)/i.test(e.code)))) {
+            // Parkchester 1.08: with a Preventive visit, an office visit needs at
+            // least one problem dx (not F17/E53-E56/D51/E66/Z) — same as the
+            // other clients.
             let ovCode;
             let ovIsNewPatient = false;
             let ovReason;
@@ -3264,9 +3316,9 @@ function __smartCoderReadVersion(fallback) {
                     ovCode = '99212';
                     ovReason = '99211 is never used for this provider — corrected to 99212';
                 } else if (isTelevisitNote) {
-                    // rule 6.v: televisit (98012 present) always uses 99213
+                    // rule 6.v: televisit (visit type contains "tele") always uses 99213
                     ovCode = '99213';
-                    ovReason = 'Televisit (98012 present) — 99213';
+                    ovReason = 'Televisit (visit type) — 99213';
                 } else if (!isVitalsDocumented(text)) {
                     // rule 6.ii
                     ovCode = '99212';
@@ -5086,14 +5138,27 @@ function __smartCoderReadVersion(fallback) {
         return m ? m[1].trim() : '';
     }
 
-    // Only two visit types exist for this provider: NP and ESTPT.
-    // Televisit is detected from 98012 in the CPT list (see
-    // computeAnalysis), not from the appointment caption.
+    // Parkchester 1.08: office-visit E&M by Parkchester's eCW visit types
+    // (code or description). new -> 99203; established -> 99212-99214 rules.
+    // Any other visit type (lab, vaccine, sono, PT, OB, ...) gets no E&M.
+    const PK_NEW_VISIT_TYPES = ['NP', 'NEW PATIENT VISIT', 'NPCPE'];
+    const PK_ESTABLISHED_VISIT_TYPES = [
+        'ESTPT', 'OV', 'OFFICE VISIT', 'F/U', 'FOLLOW UP VISIT', 'SAMEDAYAPT', 'SAME DAY APPT',
+        'WI', 'WALK-IN VISIT', 'COMPLEX', 'CPE EXAM', 'ANN', 'ANNUAL VISIT',
+        'VIRTUAL', 'VIRTUAL VISIT', 'TELVISTF/U', 'TVISIT F/U', 'TELEVSTCON', 'TELEVISIT CONSULT'
+    ];
     function classifyVisitType(visitType) {
-        const v = (visitType || '').toLowerCase().trim();
-        if (v === 'np') return 'new';
-        if (v === 'estpt') return 'established';
+        const v = (visitType || '').replace(/\s+/g, ' ').trim().toUpperCase();
+        if (PK_NEW_VISIT_TYPES.includes(v)) return 'new';
+        if (PK_ESTABLISHED_VISIT_TYPES.includes(v)) return 'established';
         return null;
+    }
+
+    // Parkchester 1.08: a visit is a televisit only when its visit type
+    // contains "tele" (e.g. TeleVstCon). 98012 / the word "televisit" in the
+    // note no longer decide it.
+    function pkIsTeleVisitType() {
+        return /tele/i.test(getVisitType() || '');
     }
 
 
@@ -5814,7 +5879,12 @@ function __smartCoderReadVersion(fallback) {
         const cptCodesPresentAL = Array.from(document.querySelectorAll('#billingTbl4 tbody tr'))
             .map(r => r.querySelector('td:nth-child(2)')?.textContent.trim().toUpperCase());
         const hasHTNMeasureAL = cptCodesPresentAL.includes('3077F') || cptCodesPresentAL.includes('3080F');
-        const deleteHTNQualifiersAL = !hasI10AL || hasHTNMeasureAL;
+        // Parkchester 1.08: a high reading (systolic >=140 or diastolic >=90)
+        // means no BP qualifier at all — same rule as Analyze.
+        const bpTextAL = snapshotExtract(getEncounterText(), /BP:\s*(\d{2,3}\/\s*\d{2,3})/i);
+        const [bpSysAL, bpDiaAL] = bpTextAL ? bpTextAL.split('/').map(n => parseInt(n)) : [NaN, NaN];
+        const bpHighAL = (!isNaN(bpSysAL) && bpSysAL >= 140) || (!isNaN(bpDiaAL) && bpDiaAL >= 90);
+        const deleteHTNQualifiersAL = !hasI10AL || hasHTNMeasureAL || bpHighAL;
 
         // 99173 (visual acuity) routing:
         //  Case A — preventive visit (Z00.x well-visit code) present AND
@@ -5839,7 +5909,7 @@ function __smartCoderReadVersion(fallback) {
             'G9432', 'G8783', 'G9920', 'S0612', 'G9820', '4013F',
             'G9744', 'G9903', '4000F', '1034F', '3080F', '3077F',
             '82043', '3050F', '3046F', '3061F','3016F', '3062F', '0521F',
-            '3725F', 'H0049', '',
+            'H0049', '', // 1.08: 3725F no longer deleted (depression screening when G0444 can't be billed)
             ...(deleteHTNQualifiersAL ? ['3074F', '3075F', '3078F', '3079F'] : []),
             ...(deleteEyeExam99173AL ? ['99173'] : [])
         ]);
@@ -7527,11 +7597,7 @@ function __smartCoderReadVersion(fallback) {
     }
 
     function isTelevisitNow(text) {
-        const hasCode = getCPTRows().some(row => {
-            const code = (row.querySelector('td:nth-child(2)')?.textContent || '').trim().toUpperCase();
-            return code === '98012';
-        });
-        return hasCode || mentionsTelevisit(text);
+        return pkIsTeleVisitType(); // Parkchester 1.08: visit type contains "tele"
     }
 
     // ── Quick-action button gating (PV / P/C / SM / OB) ─────────────────
@@ -8314,6 +8380,8 @@ function __smartCoderReadVersion(fallback) {
                 else if (dia >= 90) diaCode = "3080F";
             }
             // Medicare BP codes (G8752-G8755) retired — not shown here.
+            // Parkchester 1.08: a high reading means no BP codes at all.
+            if ((!isNaN(sys) && sys >= 140) || (!isNaN(dia) && dia >= 90)) { sysCode = ""; diaCode = ""; }
         }
 
         const flags = extractClinicalFlags(text);
