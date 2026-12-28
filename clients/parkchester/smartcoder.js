@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.14
+// @name         Parkchester SmartCoder v1.15
 // @namespace    http://tampermonkey.net/
-// @version      1.14
+// @version      1.15
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,8 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.15 (2026-12-28) - Depression: when G0444 is not used (screening not dated on the visit date, G0444/3725F already billed
+//   this year, or Medicaid/Medicare/UHC) and a PHQ is documented, 3725F is added/kept instead of being deleted.
 // 1.14 (2026-12-28) - Depression: the result code (G8510/G8431 + Z13.31) is used whenever the PHQ is documented, with or
 //   without a date. The annual code is added on any visit type only when "ANNUAL DEPRESSION SCREENING: <DOS>" is dated today
 //   and neither G0444 nor 3725F was billed earlier this year: G0444, or 3725F for Medicaid/Medicare/UHC. Not dated today, or
@@ -2967,15 +2969,16 @@ function __smartCoderReadVersion(fallback) {
         // Parkchester 1.14: annual depression code, on ANY visit type —
         //   "ANNUAL DEPRESSION SCREENING: <DOS>" and neither G0444 nor 3725F billed
         //   earlier this year -> G0444 (3725F for Medicaid/Medicare/UHC);
-        //   not dated today, or already billed this year -> no annual code (only
-        //   the G8510/G8431 result code + Z13.31 stay).
+        //   not dated today, or already billed this year -> 3725F instead of G0444
+        //   (with the G8510/G8431 result code + Z13.31).
         let pkDepAnnualReason = null;
         if (age >= 12 && hasDep !== null) {
             const depAnnualUsed = ['G0444', '3725F'].find(c => codeUsedInYear(c, getCurrentDosYear()));
-            if (!pkScreenGate.dep.ok) pkDepAnnualReason = `${pkScreenGate.dep.reason} — only the result code is used`;
-            else if (depAnnualUsed) pkDepAnnualReason = `Annual depression code ${depAnnualUsed} already billed this year — only the result code is used`;
-            else if (annualGCodesEligible(insurance)) desired.set('G0444', 'Annual depression screening dated today');
-            else desired.set('3725F', 'Annual depression screening dated today — Medicaid/Medicare/UHC use 3725F (no G0444)');
+            if (!pkScreenGate.dep.ok) pkDepAnnualReason = `${pkScreenGate.dep.reason} — 3725F used instead of G0444`;
+            else if (depAnnualUsed) pkDepAnnualReason = `Annual depression code ${depAnnualUsed} already billed this year — 3725F used instead of G0444`;
+            else if (!annualGCodesEligible(insurance)) pkDepAnnualReason = 'Medicaid/Medicare/UHC — 3725F used instead of G0444';
+            if (pkDepAnnualReason) desired.set('3725F', `Depression screening documented — ${pkDepAnnualReason}`);
+            else desired.set('G0444', 'Annual depression screening dated today');
         } else {
             pkDepAnnualReason = 'No depression screening result documented';
         }
