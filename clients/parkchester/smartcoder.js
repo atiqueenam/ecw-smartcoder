@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.02
+// @name         Parkchester SmartCoder v1.07
 // @namespace    http://tampermonkey.net/
-// @version      1.02
+// @version      1.07
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,28 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.07 (2026-12-28) - Annual screening dates: depression (G0444 + G8510/G8431 + Z13.31) and alcohol (G0442 + G9622/G9621 + Z13.9)
+//   are billed only when the Screening checklist date ("ANNUAL DEPRESSION/ALCOHOL SCREENING: mm-dd-yyyy"; for alcohol also the
+//   date on "Alcohol Use : ... mm-dd-yyyy") is TODAY and none of those codes is in this year's patient history. Not dated today,
+//   no date, or already billed this year -> not added, and any already on the chart is removed (with the reason). A screening CPT
+//   being deleted no longer keeps Z13.31/Z13.9. The Dep/Alc chips still show the documented result.
+// 1.06 (2026-12-28) - BMI CPTs (3008F + G8417/G8418/G8420) are added/kept only with a Preventive visit AND I10 on the ICD list;
+//   otherwise any already on the chart is removed. Z68.xx BMI dx rule unchanged (Preventive or Obesity Counseling G0447).
+// 1.05 (2026-12-28) - Alcohol Use: only "Occasional ETOH use" is a positive screen; "Denies ETOH" and "Drinks Socially"
+//   (and any other answer) are negative (G9622). Positive alcohol screen now bills G9621 instead of 3016F: 3016F is
+//   never added and a leftover one is removed (still a managed code; Auto Link already deletes it). G9621 links to
+//   Z13.89/Z13.9 in Auto Link + Claim Link and counts as the alcohol-screening CPT for the Z13.9 bundle. Note: the UHC
+//   no-G-code sweep also removes G9621. Smoker options verified against Parkchester's list: current smoker / smokes
+//   everyday / smokes somedays -> smoker; past smoker / non-smoker / never smoked / denies past smoking history -> non-smoker.
+// 1.04 (2026-12-28) - Screening sources matched to Parkchester's progress note.
+//   Smoking: Social History "Smoker : <answer>" (current/daily -> smoker; denies/never/past/quit -> non-smoker),
+//   then "Tobacco use assessment : Are you a smoker Yes/No". Before this, the Tob flag stayed blank (needed "Tobacco Use:"),
+//   and the generic parser would read "Are you a smoker" as a confirmed smoker.
+//   Alcohol: when there is no "Drugs/Alcohol:" result, Social History "Alcohol Use : <answer>" is used
+//   ("Denies ETOH" -> negative G9622, drinking -> positive 3016F; either one also allows G0442 18+, once a year).
+//   Depression: HPI "Depression Screening" / "PHQ-2 ... Total Score N" already matched the existing parser - unchanged.
+// 1.03 (2026-12-28) - Preventive visit types set to Parkchester's real eCW visit types: NP (New Patient Visit), CPE EXAM, NPCPE, ANN (Annual Visit).
+//   1.02's 'CPE'/'NPCE' did not exist in Parkchester's visit list. Matched on code or description, case/extra spaces ignored.
 // 1.02 (2026-12-28) - Preventive (annual) only for visit types CPE and NPCE (appointment caption). Any other visit type, or no
 //   visit type found, fades the PV button and blocks the Preventive quick action. Analyze also removes a preventive code
 //   from the chart, because a faded PV button disqualifies its codes. The other eligibility rules (yearly/365-day, televisit, vitals) still apply.
@@ -1641,6 +1663,90 @@ function __smartCoderReadVersion(fallback) {
         return true; // no positive indicators found
     }
 
+    // ====================== PARKCHESTER SOCIAL HISTORY (1.04) ======================
+    // Parkchester's Social History lists each item as "<Label> : <answer>":
+    //   Tobacco use assessment : Are you a smoker No , ...
+    //   Smoker options: Pt is a current smoker / Pt smokes everyday / Pt smokes somedays (smoker);
+    //   Pt is a past smoker / Pt is a non-smoker / Never smoked Tobacco / Denies past smoking history (non-smoker).
+    //   Smoker : Never smoked Tobacco. / Denies past smoking history. / Pt is a past smoker, ... Quit in May 2020.
+    //   Alcohol Use : Denies ETOH.
+    // The answer runs to the end of the line, or to the next "<Label> :" when eCW
+    // puts several items on one line.
+    const PK_SOC_NEXT_LABEL = /\s(?:General|Activities of Daily Living|Tobacco use assessment|Smoker|Drug|Sexually active|HEDIS|Alcohol Use)\s*:|Social History Verified/i;
+    function pkSocialAnswer(socText, labelRe) {
+        const m = (socText || '').match(labelRe);
+        if (!m) return null;
+        const value = m[1].split(PK_SOC_NEXT_LABEL)[0].trim();
+        return value || null;
+    }
+    // Phrase not negated by a nearby denies/no/not/never (same sentence part).
+    const PK_NOT_NEGATED = '(?<!\\b(?:denies|denied|no|not|never)\\b[^.,;]{0,20})';
+
+    // true = NOT a confirmed smoker, false = confirmed smoker, null = not documented.
+    // The "Smoker :" line wins; the "Are you a smoker Yes/No" answer is used when
+    // that line is missing or unclear.
+    function pkSmokingStatus(socText) {
+        const line = pkSocialAnswer(socText, /\bSmoker\s*:\s*([^\n]+)/i);
+        if (line) {
+            if (new RegExp(PK_NOT_NEGATED + '\\b(?:current(?:ly)?|every\\s*day|some\\s*days|daily|smokes|active\\s+smoker|packs?\\s*(?:a|per)\\s*day|ppd)\\b', 'i').test(line)) return false;
+            if (/\b(?:denies|denied|never|no|none|non[\s-]?smoker|former|past|ex[\s-]?smoker|quit|stopped)\b/i.test(line)) return true;
+            if (/\b(?:yes|smoker|smoking|cigarettes?|cigars?|vapes?|vaping)\b/i.test(line)) return false;
+        }
+        const ans = (socText || '').match(/Are you a smoker\s*\??\s*:?\s*(Yes|No)\b/i);
+        if (ans) return /^no$/i.test(ans[1]);
+        return null;
+    }
+
+    // true = alcohol screening negative, false = positive, null = not documented.
+    // Parkchester's Alcohol Use options: "Denies ETOH", "Drinks Socially", "Occasional ETOH use".
+    // 1.05: only "Occasional" is positive; every other answer is negative.
+    function pkAlcoholStatus(socText) {
+        const line = pkSocialAnswer(socText, /\bAlcohol\s+Use\s*:\s*([^\n]+)/i);
+        if (!line) return null;
+        return !/\boccasional(?:ly)?\b/i.test(line);
+    }
+
+    // ====================== PARKCHESTER ANNUAL SCREENING DATES (1.07) ======================
+    // The note's "Screening" checklist carries the date each yearly screening was
+    // done, e.g. "* ANNUAL DEPRESSION SCREENING: 12-24-2026" / "* ANNUAL ALCOHOL
+    // SCREENING: 12-24-2026". Alcohol may instead carry the date on the Social
+    // History line ("Alcohol Use : Denies ETOH. 12-24-2026").
+    // A screening is billed only when it is dated TODAY (the DOS) AND none of its
+    // codes was billed in a prior encounter this calendar year (patient history).
+    // Otherwise its codes are not added and any already on the chart are removed.
+    function pkParseScreenDate(str) {
+        const m = (str || '').match(/\b(\d{1,2})\s*[-\/]\s*(\d{1,2})\s*[-\/]\s*(\d{2,4})\b/);
+        if (!m) return null;
+        let y = parseInt(m[3], 10);
+        if (y < 100) y += 2000;
+        return { y, mo: parseInt(m[1], 10), d: parseInt(m[2], 10) };
+    }
+    function pkAnnualScreeningGate(text, socText) {
+        const year = getCurrentDosYear();
+        const dos = getCurrentDosDate();
+        const depM = (text || '').match(/ANNUAL\s+DEPRESSION\s+SCREENING\s*:\s*([^*\n]{0,30})/i);
+        const depDate = depM ? pkParseScreenDate(depM[1]) : null;
+        const alcM = (text || '').match(/ANNUAL\s+ALCOHOL\s+SCREENING\s*:\s*([^*\n]{0,30})/i);
+        let alcDate = alcM ? pkParseScreenDate(alcM[1]) : null;
+        if (!alcDate) {
+            const alcLine = pkSocialAnswer(socText, /\bAlcohol\s+Use\s*:\s*([^\n]+)/i);
+            if (alcLine) alcDate = pkParseScreenDate(alcLine);
+        }
+        const gate = (date, label, codes) => {
+            if (!date) return { ok: false, reason: `${label}: no date in the Screening section` };
+            if (date.y !== dos.getFullYear() || date.mo !== dos.getMonth() + 1 || date.d !== dos.getDate()) {
+                return { ok: false, reason: `${label} dated ${date.mo}/${date.d}/${date.y}, not today` };
+            }
+            const used = codes.find(c => codeUsedInYear(c, year));
+            if (used) return { ok: false, reason: `${label} already billed this year (${used} in history)` };
+            return { ok: true, reason: '' };
+        };
+        return {
+            dep: gate(depDate, 'Annual depression screening', ['G0444', 'G8510', 'G8431']),
+            alc: gate(alcDate, 'Annual alcohol screening', ['G0442', 'G9622', 'G9621', '3016F'])
+        };
+    }
+
     // ====================== SHARED CLINICAL FLAG EXTRACTION ======================
     // Used by both the visual snapshot chips AND the auto-coding analysis
     // engine, so the two never disagree about what's "green" vs "red".
@@ -1654,8 +1760,11 @@ function __smartCoderReadVersion(fallback) {
         const depScores = depScoreMatches.map(m => Number(m[1]));
         const hasDep = depPresent ? (depScores.length ? depScores.every(s => s === 0) : null) : null;
 
-        const tobPresent = /Tobacco Use:/i.test(socText);
-        const hasTob = tobPresent ? isConfirmedNonSmoker(socText) : null;
+        // Parkchester 1.04: read the "Smoker :" / "Are you a smoker" lines first;
+        // the generic "Tobacco Use:" parsing is the fallback.
+        const pkTob = pkSmokingStatus(socText);
+        const tobPresent = pkTob !== null || /Tobacco Use:/i.test(socText);
+        const hasTob = pkTob !== null ? pkTob : (tobPresent ? isConfirmedNonSmoker(socText) : null);
 
         const drugsAlcMatch = text.match(/Drugs?\/Alcohol:([\s\S]*?)(?=\n\s*\*[A-Za-z]|\n\s*(?:Screening:|ROS:|Social History Verified)|$)/i);
         const drugsAlcText = drugsAlcMatch ? drugsAlcMatch[1] : "";
@@ -1698,6 +1807,10 @@ function __smartCoderReadVersion(fallback) {
             }
         }
 
+        // Parkchester 1.04: no "Drugs/Alcohol:" result -> use the Social History
+        // "Alcohol Use :" answer (e.g. "Denies ETOH." = negative screen).
+        if (hasAlc === null) hasAlc = pkAlcoholStatus(socText);
+
         // Hasan Sheikh's notes use "SCN Screening" (e.g. "SCN Screening
         // Composite"), not "Social Needs Screening" — detect both.
         const hasSocialNeeds = /Social Needs Screening|SCN\s*Screening/i.test(socText);
@@ -1722,7 +1835,7 @@ function __smartCoderReadVersion(fallback) {
         '1159F', '1160F',
         '1125F', '1126F',
         '1157F', '1158F', '1170F',
-        'G8510', 'G8431', 'G9622', '3016F',
+        'G8510', 'G8431', 'G9622', '3016F', 'G9621', // 1.05: 3016F stays managed so a leftover one is removed
         'G9275', 'G9276', '1036F', '1000F',
         'G0136', 'G9744', '99051'
         // NOTE: G0444 / G0442 are also deliberately NOT in this set.
@@ -2464,7 +2577,13 @@ function __smartCoderReadVersion(fallback) {
         const isMedicareInsurance = !!insurance && /^medicare\b/i.test(insurance.trim());
 
         const flags = extractClinicalFlags(text);
-        const { hasDep, hasTob, hasAlc, hasSocialNeeds } = flags;
+        let { hasDep, hasAlc } = flags;
+        const { hasTob, hasSocialNeeds } = flags;
+        // Parkchester 1.07: depression/alcohol screening only when dated today and
+        // not already billed this year (see pkAnnualScreeningGate).
+        const pkScreenGate = pkAnnualScreeningGate(text, flags.socText);
+        if (!pkScreenGate.dep.ok) hasDep = null;
+        if (!pkScreenGate.alc.ok) hasAlc = null;
 
         // Raw CPT codes currently on the chart — read early so preventive
         // detection, the age-based correction-only codes, and the
@@ -2605,7 +2724,11 @@ function __smartCoderReadVersion(fallback) {
                 if (pedZ68Row) correctZ68Ped = pedZ68Row.code.toUpperCase();
             }
         }
-        if (bmi && hasPreventiveVisit && age != null) {
+        // Parkchester 1.06: BMI CPTs (3008F + G8417/G8418/G8420) need BOTH a
+        // preventive visit AND I10 on the ICD list; otherwise they stay out of
+        // `desired` and any already on the chart is removed (MANAGED_CODES).
+        const hasI10ForBMI = getICDRows().some(r => r.code.toUpperCase() === 'I10');
+        if (bmi && hasPreventiveVisit && hasI10ForBMI && age != null) {
             if (age >= 18) {
                 desired.set('3008F', 'BMI documented (preventive visit)');
                 const bmiNum = parseFloat(bmi);
@@ -2616,7 +2739,7 @@ function __smartCoderReadVersion(fallback) {
                 desired.set(PEDIATRIC_BMI_Z_TO_GCODE[correctZ68Ped], `Pediatric BMI percentile ${bmiPercentile ? bmiPercentile + '%' : correctZ68Ped} (preventive visit)`);
             }
         }
-        // If no preventive visit is present, 3008F/G8417/G8418/G8420 are
+        // If no preventive visit (or no I10) is present, 3008F/G8417/G8418/G8420 are
         // left out of `desired` entirely — MANAGED_CODES diff below will
         // flag any of them already on the chart for removal.
 
@@ -2737,7 +2860,7 @@ function __smartCoderReadVersion(fallback) {
 
         if (age >= 18) {
             if (hasAlc === true) desired.set('G9622', 'Alcohol screening negative');
-            else if (hasAlc === false) desired.set('3016F', 'Alcohol screening positive');
+            else if (hasAlc === false) desired.set('G9621', 'Alcohol screening positive'); // 1.05: G9621, not 3016F
         }
 
         // Tobacco/smoking screening result codes share 99406's 18+ age
@@ -2777,6 +2900,23 @@ function __smartCoderReadVersion(fallback) {
                 desired.set('G0442', 'Annual alcohol screening (once/year, preventive visit)');
             }
         }
+
+        // Parkchester 1.07: annual screening not dated today / already billed this
+        // year -> remove its codes already on the chart, with the reason.
+        [
+            { g: pkScreenGate.dep, codes: ['G0444', 'G8510', 'G8431'] },
+            { g: pkScreenGate.alc, codes: ['G0442', 'G9622', 'G9621'] }
+        ].forEach(({ g, codes }) => {
+            if (g.ok) return;
+            codes.forEach(code => {
+                desired.delete(code);
+                exclusionReasons.set(code, g.reason);
+                if ((code === 'G0444' || code === 'G0442') && rawCPTCodesNow.includes(code) && !toDelete.some(d => d.code === code)) {
+                    const row = getCPTRowByCode(code);
+                    if (row) toDelete.push({ code, row, kind: 'cpt', reason: g.reason });
+                }
+            });
+        });
 
         // ---- Diff against current chart ----
         const currentRows = getCPTRows().map(r => ({
@@ -2835,9 +2975,12 @@ function __smartCoderReadVersion(fallback) {
         }
 
         const DEPRESSION_SCREENING_CPTS = ['G8510', 'G8431', 'G0444', '3725F'];
-        const ALCOHOL_SCREENING_CPTS = ['G9622', '3016F', 'G0442', 'H0049', '99408'];
-        const hasDepressionScreeningCpt = DEPRESSION_SCREENING_CPTS.some(c => currentCodes.has(c) || desired.has(c));
-        const hasAlcoholScreeningCpt = ALCOHOL_SCREENING_CPTS.some(c => currentCodes.has(c) || desired.has(c));
+        const ALCOHOL_SCREENING_CPTS = ['G9622', 'G9621', 'G0442', 'H0049', '99408'];
+        // Parkchester 1.07: a screening CPT that is being deleted this run no longer
+        // keeps Z13.31/Z13.9 on the chart.
+        const pkScreenCptKept = c => (currentCodes.has(c) && !toDelete.some(d => d.code === c)) || desired.has(c);
+        const hasDepressionScreeningCpt = DEPRESSION_SCREENING_CPTS.some(pkScreenCptKept);
+        const hasAlcoholScreeningCpt = ALCOHOL_SCREENING_CPTS.some(pkScreenCptKept);
         const currentICDCodesForScreening = getICDGridEntriesFast().map(e => e.code.toUpperCase());
         if (age >= 12 && hasDep !== null && hasDepressionScreeningCpt && !currentICDCodesForScreening.includes('Z13.31')) {
             toAdd.push({ code: 'Z13.31', reason: 'Depression screening documented', kind: 'icd' });
@@ -5156,6 +5299,7 @@ function __smartCoderReadVersion(fallback) {
             "G9275": { type: "startsWith", icds: ["F17"], fallback: "al_officeVisit" },
             "G9276": { type: "startsWith", icds: ["F17"], fallback: "al_officeVisit" },
             "G9622": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "al_officeVisit" },
+            "G9621": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "al_officeVisit" },
             "G0442": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "al_officeVisit" },
             "3016F": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "al_officeVisit" },
             "H0049": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "al_officeVisit" },
@@ -6613,6 +6757,7 @@ function __smartCoderReadVersion(fallback) {
             "G9275": { type: "startsWith", icds: ["F17"], fallback: "cl_officeVisit" },
             "G9276": { type: "startsWith", icds: ["F17"], fallback: "cl_officeVisit" },
             "G9622": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "cl_officeVisit" },
+            "G9621": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "cl_officeVisit" },
             "G0442": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "cl_officeVisit" },
             "3016F": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "cl_officeVisit" },
             "H0049": { type: "exact", icds: ["Z13.89","Z13.9"], fallback: "cl_officeVisit" },
@@ -7396,8 +7541,9 @@ function __smartCoderReadVersion(fallback) {
     // change). Each entry is { disabled, title } — title doubles as the
     // on-hover explanation for why a button is greyed out.
     function computeQuickActionGating(insurance, flags, text) {
-        // Parkchester 1.02: visit types that can have a Preventive (annual) visit.
-        const PREVENTIVE_VISIT_TYPES = ['CPE', 'NPCE'];
+        // Parkchester 1.03: visit types that can have a Preventive (annual) visit.
+        // Matched on the eCW visit code or its description (whitespace/case ignored).
+        const PREVENTIVE_VISIT_TYPES = ['NP', 'NEW PATIENT VISIT', 'CPE EXAM', 'NPCPE', 'ANN', 'ANNUAL VISIT'];
         const isTelevisit = isTelevisitNow(text);
         const established = isEstablishedPatient();
         const dosYear = getCurrentDosYear();
@@ -7414,10 +7560,10 @@ function __smartCoderReadVersion(fallback) {
             pv = { disabled: true, title: /medicare/i.test(insurance || '') ? 'Preventive already billed within the last 365 days (Medicare)' : 'Preventive already billed this calendar year' };
         } else if (isTelevisit) {
             pv = { disabled: true, title: 'Preventive not applicable for a televisit' };
-        } else if (!PREVENTIVE_VISIT_TYPES.includes((getVisitType() || '').trim().toUpperCase())) {
-            // Parkchester 1.02: Preventive only for CPE / NPCE visit types.
+        } else if (!PREVENTIVE_VISIT_TYPES.includes((getVisitType() || '').trim().replace(/\s+/g, ' ').toUpperCase())) {
+            // Parkchester 1.03: Preventive only for NP / CPE EXAM / NPCPE / ANN visit types.
             const vt = (getVisitType() || '').trim();
-            pv = { disabled: true, title: vt ? `Preventive only applies to CPE / NPCE visit types (this visit is ${vt})` : 'Preventive only applies to CPE / NPCE visit types (visit type not found)' };
+            pv = { disabled: true, title: vt ? `Preventive only applies to NP / CPE EXAM / NPCPE / ANN visit types (this visit is ${vt})` : 'Preventive only applies to NP / CPE EXAM / NPCPE / ANN visit types (visit type not found)' };
         }
 
         // ---- P/C: Preventive Counseling ----
