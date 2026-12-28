@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.11
+// @name         Parkchester SmartCoder v1.13
 // @namespace    http://tampermonkey.net/
-// @version      1.11
+// @version      1.13
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,15 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.13 (2026-12-28) - BP qualifiers (3074F/3075F + 3078F/3079F) have no once-a-year limit: billed at every encounter with
+//   I10 and both values under 140/90, even if a BP qualifier was billed earlier this year.
+// 1.12 (2026-12-28) - Fixes from a read-only review of live charts:
+//   Alcohol screening is dated by the "Social History Verified. <date>" line when there is no ANNUAL ALCOHOL SCREENING line
+//   (G9622/G9621 + Z13.9 were wrongly removed on charts verified on the DOS). Screening dates tolerate doubled separators
+//   ("11/12//26"), so a dated depression screening (and UHC's 3725F) is no longer removed. Vaping / e-cigarette use on the
+//   Smoker line counts as current tobacco use even when it also says "quit smoking". The Z71.82/89 correction no longer
+//   adds/removes the same code twice alongside the Preventive bundle-ICD rule. The CC/HPI Preventive suggestion also
+//   recognizes "CPE" and "annual (physical) check up".
 // 1.11 (2026-12-28) - Analyze suggests the Preventive bundle when none is on the chart, Preventive is allowed for this visit (visit
 //   type NP/CPE EXAM/NPCPE/ANN, once a year, vitals, not televisit) and the CC or HPI says preventive / annual well / annual physical /
 //   annual exam / well visit / complete physical (the Screening checklist's "*CPE VISIT: date" is ignored). Proposed: preventive E&M
@@ -1726,6 +1735,8 @@ function __smartCoderReadVersion(fallback) {
         const line = pkSocialAnswer(socText, /\bSmoker\s*:\s*([^\n]+)/i);
         if (line) {
             if (new RegExp(PK_NOT_NEGATED + '\\b(?:current(?:ly)?|every\\s*day|some\\s*days|daily|smokes|active\\s+smoker|packs?\\s*(?:a|per)\\s*day|ppd)\\b', 'i').test(line)) return false;
+            // 1.12: vaping / e-cigarette use is current use even when the line also says "quit smoking".
+            if (new RegExp(PK_NOT_NEGATED + '\\b(?:vapes?|vaping|e[\\s-]?cig(?:arette)?s?)\\b', 'i').test(line)) return false;
             if (/\b(?:denies|denied|never|no|none|non[\s-]?smoker|former|past|ex[\s-]?smoker|quit|stopped)\b/i.test(line)) return true;
             if (/\b(?:yes|smoker|smoking|cigarettes?|cigars?|vapes?|vaping)\b/i.test(line)) return false;
         }
@@ -1753,7 +1764,7 @@ function __smartCoderReadVersion(fallback) {
     // once-a-year limit (patient history) applies only to G0444/G0442 — see the
     // annual screening block in computeAnalysis (3725F replaces a used G0444).
     function pkParseScreenDate(str) {
-        const m = (str || '').match(/\b(\d{1,2})\s*[-\/]\s*(\d{1,2})\s*[-\/]\s*(\d{2,4})\b/);
+        const m = (str || '').match(/\b(\d{1,2})\s*[-\/]+\s*(\d{1,2})\s*[-\/]+\s*(\d{2,4})\b/);
         if (!m) return null;
         let y = parseInt(m[3], 10);
         if (y < 100) y += 2000;
@@ -1768,6 +1779,13 @@ function __smartCoderReadVersion(fallback) {
         if (!alcDate) {
             const alcLine = pkSocialAnswer(socText, /\bAlcohol\s+Use\s*:\s*([^\n]+)/i);
             if (alcLine) alcDate = pkParseScreenDate(alcLine);
+            // 1.12: Parkchester has no "ANNUAL ALCOHOL SCREENING" checklist line;
+            // the Alcohol Use answer is dated by the "Social History Verified. <date>"
+            // line right below it.
+            if (!alcDate && alcLine) {
+                const ver = (text || '').match(/Social\s+History\s+Verified\.?\s*([\d\s\/-]{6,14})/i);
+                if (ver) alcDate = pkParseScreenDate(ver[1]);
+            }
         }
         const gate = (date, label) => {
             if (!date) return { ok: false, reason: `${label}: no date in the Screening section` };
@@ -2670,7 +2688,7 @@ function __smartCoderReadVersion(fallback) {
             const cc = getChiefComplaintTextFast(text);
             const hpiM = text.match(/\bHPI\s*:([\s\S]*?)(?=\n\s*(?:ROS|Review of Systems|Medical History|Surgical History|Family History|Social History|Objective|Vitals|Examination|Physical Examination|Assessment)\s*:|$)/i);
             const hpi = (hpiM ? hpiM[1] : '').replace(/\*\s*CPE\s+VISIT\s*:[^*\n]*/gi, ' ');
-            const re = /\bpreventive\b|\bannual\s+(?:well|physical|check[\s-]?up)\b|\bannual\s+(?:exam|visit)\b(?!\s*:?\s*\d)|\bwell(?:ness)?\s+(?:visit|exam|check)\b|\bcomplete\s+physical\b/i;
+            const re = /\bCPE\b|\bannual\s+(?:physical\s+)?check[\s-]?up\b|\bpreventive\b|\bannual\s+(?:well|physical|check[\s-]?up)\b|\bannual\s+(?:exam|visit)\b(?!\s*:?\s*\d)|\bwell(?:ness)?\s+(?:visit|exam|check)\b|\bcomplete\s+physical\b/i;
             const m = (cc + '\n' + hpi).match(re);
             if (!m) return null;
             const established = isEstablishedPatient();
@@ -2817,8 +2835,9 @@ function __smartCoderReadVersion(fallback) {
         // excluded for this encounter and deleted from the chart if
         // present, regardless of which specific pair the current reading
         // would otherwise select. ----
+        // Parkchester 1.13: NO yearly limit — the BP qualifiers are billed at
+        // every encounter that meets the rule (I10 + both values under 140/90).
         const BP_ADDABLE_CODES = ['3074F', '3075F', '3078F', '3079F'];
-        const BP_ALL_CODES_FOR_YEAR_CHECK = ['3074F', '3075F', '3077F', '3078F', '3079F', '3080F'];
         if (!bp) {
             BP_ADDABLE_CODES.forEach(c => exclusionReasons.set(c, 'No BP documented this encounter'));
         } else {
@@ -2826,8 +2845,6 @@ function __smartCoderReadVersion(fallback) {
             const hasI10 = getICDRows().some(r => r.code.toUpperCase() === 'I10');
             const sysOk = !isNaN(sys) && sys < 140;
             const diaOk = !isNaN(dia) && dia < 90;
-            const bpDosYear = getCurrentDosYear();
-
             let bpReason = null;
             if (!hasI10) bpReason = 'No I10 (hypertension) on the ICD list';
             else if (!sysOk && !diaOk) bpReason = `Systolic ${sys} and diastolic ${dia} both at/over threshold (140/90)`;
@@ -2839,15 +2856,8 @@ function __smartCoderReadVersion(fallback) {
             } else {
                 const sysCode = sys <= 129 ? '3074F' : '3075F';
                 const diaCode = dia <= 79 ? '3078F' : '3079F';
-                const usedThisYear = BP_ALL_CODES_FOR_YEAR_CHECK.find(c => codeUsedInYear(c, bpDosYear));
-
-                if (usedThisYear) {
-                    const yearReason = `${usedThisYear} already billed earlier this year (once/year limit for the whole BP qualifier set)`;
-                    BP_ADDABLE_CODES.forEach(c => exclusionReasons.set(c, yearReason));
-                } else {
-                    desired.set(sysCode, `Systolic ${sys}`);
-                    desired.set(diaCode, `Diastolic ${dia}`);
-                }
+                desired.set(sysCode, `Systolic ${sys}`);
+                desired.set(diaCode, `Diastolic ${dia}`);
             }
         }
 
@@ -3312,11 +3322,11 @@ function __smartCoderReadVersion(fallback) {
                 const ccTextForZ71 = getChiefComplaintTextFast(text);
                 const correctZ71 = determineZ71CodeFast(age, gender, ccTextForZ71, getICDRows());
                 const hasCorrectZ71 = z71Entries.some(e => e.code.toUpperCase() === correctZ71.toUpperCase());
-                if (!hasCorrectZ71) {
+                if (!hasCorrectZ71 && !toAdd.some(a => a.code.toUpperCase() === correctZ71.toUpperCase())) {
                     toAdd.push({ code: correctZ71, reason: 'Z71.82/89 correction based on current CC/ICD/age/gender criteria', kind: 'icd' });
                 }
                 z71Entries.forEach(e => {
-                    if (e.code.toUpperCase() !== correctZ71.toUpperCase()) {
+                    if (e.code.toUpperCase() !== correctZ71.toUpperCase() && !toDelete.some(d => d.row === e.row)) {
                         toDelete.push({ code: e.code, row: e.row, kind: 'icd', reason: `Wrong counseling code (should be ${correctZ71})` });
                     }
                 });
