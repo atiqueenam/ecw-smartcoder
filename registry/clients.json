@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-28T07:43:34.767Z",
+  "generatedAt": "2026-12-28T11:27:35.710Z",
   "clients": [
     {
       "id": "bronx",
@@ -75,9 +75,9 @@
       "hostnames": [
         "nywprmapp.ecwcloud.com"
       ],
-      "version": "1.14",
+      "version": "1.15",
       "file": "clients/parkchester/smartcoder.js",
-      "sha256": "84fa2aae7cddcd384352e9959abc87304fc3507accab2dcc526e4525c63cf3f8"
+      "sha256": "36d287d86e1a98614854de662244b7ce900fd6b3d93fdc0e5e71437ed817acc0"
     },
     {
       "id": "xcellcare",
