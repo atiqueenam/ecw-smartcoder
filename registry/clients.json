@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-29T05:51:09.814Z",
+  "generatedAt": "2026-12-29T10:01:43.830Z",
   "clients": [
     {
       "id": "bronx",
@@ -9,9 +9,9 @@
       "hostnames": [
         "ynfexq7i5dh95jitbvapp.ecwcloud.com"
       ],
-      "version": "2.29",
+      "version": "2.30",
       "file": "clients/bronx/smartcoder.js",
-      "sha256": "e8cdf08d4f016351bfbf2fe972e0f1fbcab85e61b1fe0358e62312fe5509a783"
+      "sha256": "631d4501e1793a3bc74a15217bc14ada327f39415de8e640bd3732afc415e28e"
     },
     {
       "id": "elnunu",
@@ -20,9 +20,9 @@
       "hostnames": [
         "ardegl70caebshiqyqapp.ecwcloud.com"
       ],
-      "version": "1.28",
+      "version": "1.29",
       "file": "clients/elnunu/smartcoder.js",
-      "sha256": "e5f065b97513fd710151811c851213e7d93a8d32a90759296b65e421f53a247f"
+      "sha256": "a85e33173404f8459074e9f7d6d4a2bab319cc0a5ccaf64057c086e1ab2db790"
     },
     {
       "id": "getwell",
@@ -31,9 +31,9 @@
       "hostnames": [
         "nygwmcapp.eclinicalweb.com"
       ],
-      "version": "6.32",
+      "version": "6.33",
       "file": "clients/getwell/smartcoder.js",
-      "sha256": "008a4467159951b24cd3584f77ee9531055e9b83a335339b5a11e304d715dd82"
+      "sha256": "81162a62034d6852e3b3fbd7c443f7ca00d09faa998f19c26d3522522c09d28a"
     },
     {
       "id": "hasan-sheikh",
@@ -42,9 +42,9 @@
       "hostnames": [
         "nyshpyapp.eclinicalweb.com"
       ],
-      "version": "2.31",
+      "version": "2.32",
       "file": "clients/hasan-sheikh/smartcoder.js",
-      "sha256": "243f59e76f212dffb10f513eeaeb75c55f9aa66d230b5a32fcc3cf65d7181af5"
+      "sha256": "ac788af7254bc2f3ad99cd583478fd660264d10f1d0a8a36935ba390fd4ab47b"
     },
     {
       "id": "hasnayen",
@@ -53,9 +53,9 @@
       "hostnames": [
         "nysmhmapp.ecwcloud.com"
       ],
-      "version": "1.67",
+      "version": "1.68",
       "file": "clients/hasnayen/smartcoder.js",
-      "sha256": "1587952d47406f0ceb016523c00f07244e90887f4b4da90050687aae2848b723"
+      "sha256": "8f8945f9c5fa0f748b940d9845bbcf16af4c5602af05485d831351d050bb7c7e"
     },
     {
       "id": "highland-medical",
@@ -64,9 +64,9 @@
       "hostnames": [
         "nyhmcnapp.ecwcloud.com"
       ],
-      "version": "1.36",
+      "version": "1.37",
       "file": "clients/highland-medical/smartcoder.js",
-      "sha256": "2691dd7e73d09db24b65412736462a527e946946c74b9b7782e779ff0022d25f"
+      "sha256": "76132fef4c5e16672c9d92f8dacf4a4cb9ec2cabecc07ae99f4d460377b4ed4c"
     },
     {
       "id": "parkchester",
@@ -75,9 +75,9 @@
       "hostnames": [
         "nywprmapp.ecwcloud.com"
       ],
-      "version": "1.17",
+      "version": "1.19",
       "file": "clients/parkchester/smartcoder.js",
-      "sha256": "be80652b1b2e44c28043c8ca49e7408a0d03faf38591a32d49ef34beef94fb71"
+      "sha256": "74fb6299426ae8bcefbdd1518d415836e40938a27b29e535eebfd37d0840feea"
     },
     {
       "id": "xcellcare",
@@ -86,9 +86,9 @@
       "hostnames": [
         "hcvyfpscdfvjkmhe6dapp.ecwcloud.com"
       ],
-      "version": "1.22",
+      "version": "1.23",
       "file": "clients/xcellcare/smartcoder.js",
-      "sha256": "ce75bca1f1b3344e94f786dfd0567873d016decad7ead805a1ffa69153a2e57d"
+      "sha256": "1d45b6094fcdcfa5a1cd8dbf92f2d615d68ddaecc7527ab5bfd3aace84d25bf7"
     }
   ]
 }
