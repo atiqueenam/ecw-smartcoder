@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.15
+// @name         Parkchester SmartCoder v1.16
 // @namespace    http://tampermonkey.net/
-// @version      1.15
+// @version      1.16
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.16 (2026-12-29) - Commercial insurance + Preventive: no office-visit E/M code (Getwell's list: Aetna, Cigna, Anthem,
+//   BCBS/Blue Cross, Empire, UHC/UMR/Oxford), same as the existing NYCE PPO/Emblem rule. Without a Preventive code
+//   the office visit is suggested as before. Same rule: Getwell 5.40.
 // 1.15 (2026-12-28) - Depression: when G0444 is not used (screening not dated on the visit date, G0444/3725F already billed
 //   this year, or Medicaid/Medicare/UHC) and a PHQ is documented, 3725F is added/kept instead of being deleted.
 // 1.14 (2026-12-28) - Depression: the result code (G8510/G8431 + Z13.31) is used whenever the PHQ is documented, with or
@@ -3369,11 +3372,17 @@ function __smartCoderReadVersion(fallback) {
         // visit. If a preventive CPT (993xx or G0438/G0439) is present on
         // a NYCE PPO claim, an office-visit code isn't billable alongside
         // it — remove any already on the chart and don't suggest a new one.
-        const isNycePPOForOV = isNycePPOIns(insurance) || isEmblemGroupIns(insurance); // also EmblemHealth / GHI / HIP / HealthCare Partners
+        // Parkchester 1.16: the Getwell commercial list (Aetna, Cigna, Anthem,
+        // BCBS/Blue Cross, Empire, UHC/UMR/Oxford) gets the same rule.
+        const isNycePPOForOV = isNycePPOIns(insurance) || isEmblemGroupIns(insurance) || isPkCommercialInsurance(insurance); // also EmblemHealth / GHI / HIP / HealthCare Partners + commercial
         if (isNycePPOForOV && hasPreventiveVisit) {
+            for (let i = toAdd.length - 1; i >= 0; i--) {
+                if (OFFICE_VISIT_EM_CODES.includes(toAdd[i].code)) toAdd.splice(i, 1);
+            }
             currentRows.forEach(r => {
                 if (OFFICE_VISIT_EM_CODES.includes(r.code) && !toDelete.some(d => d.code === r.code)) {
-                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: `${isNycePPOIns(insurance) ? 'NYCE PPO' : insurance} — office-visit E/M code not billable alongside a Preventive visit` });
+                    const pkOvPayer = isNycePPOIns(insurance) ? 'NYCE PPO' : isEmblemGroupIns(insurance) ? insurance : `Commercial insurance (${insurance})`;
+                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: `${pkOvPayer} — office-visit E/M code not billable alongside a Preventive visit` });
                 }
             });
         }
@@ -7996,6 +8005,23 @@ function __smartCoderReadVersion(fallback) {
     // E/M code alongside a Preventive visit.
     function isEmblemGroupIns(insurance) {
         return !!insurance && /emblem|\bghi\b|\bhip\b|health\s*care\s*partners/i.test(insurance);
+    }
+
+    // Parkchester 1.16: commercial payers (same list as Getwell's
+    // isGetwellCommercialInsurance) — no office-visit E/M code alongside a
+    // Preventive visit. Emblem group and NYCE PPO are checked separately.
+    function isPkCommercialInsurance(insurance) {
+        if (!insurance) return false;
+        if (isUHCInsurance(insurance)) return true; // United Healthcare, UMR, Oxford...
+        const name = insurance.trim().toLowerCase()
+            .replace(/[.,]/g, '')
+            .replace(/[\s-]+/g, ' ')
+            .trim()
+            .replace(/^the\s+/, '');
+        if (/^(?:aetna|cigna|anthem|bcbs|empire)\b/.test(name)) return true;
+        if (/^blue\s+cross\b/.test(name)) return true;
+        if (/\bempire\b/.test(name) && /\bbcbs\b/.test(name)) return true;
+        return false;
     }
 
     // Capitated plans (Hasan Sheikh only) — 99401 Preventive Counseling is
