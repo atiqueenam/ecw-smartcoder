@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Parkchester SmartCoder v1.16
+// @name         Parkchester SmartCoder v1.17
 // @namespace    http://tampermonkey.net/
-// @version      1.16
+// @version      1.17
 // @description  Parkchester's dedicated SmartCoder: Coding Snapshot + Patient History + Auto-Link (coding rules based on Hasan Sheikh 2.31).
 // @match        https://*.com/mobiledoc/jsp/webemr/*
 // @match        *://*.eclinicalworks.com/*
@@ -11,6 +11,9 @@
 // ==/UserScript==
 
 // CHANGELOG (condensed; retains debugging/backtracking details)
+// 1.17 (2026-12-29) - NP/NPCPE visit type on a patient with prior visits in history now gets the established office
+//   visit code (99212-99214), matching the established Preventive code (no more 99203 + 9939x). Alcohol Use
+//   "Drinks regularly" (also daily / every day / heavy) is now positive (G9621).
 // 1.16 (2026-12-29) - Commercial insurance + Preventive: no office-visit E/M code (Getwell's list: Aetna, Cigna, Anthem,
 //   BCBS/Blue Cross, Empire, UHC/UMR/Oxford), same as the existing NYCE PPO/Emblem rule. Without a Preventive code
 //   the office visit is suggested as before. Same rule: Getwell 5.40.
@@ -1760,6 +1763,8 @@ function __smartCoderReadVersion(fallback) {
     function pkAlcoholStatus(socText) {
         const line = pkSocialAnswer(socText, /\bAlcohol\s+Use\s*:\s*([^\n]+)/i);
         if (!line) return null;
+        // 1.17: "Drinks regularly" (also daily / every day / heavy) is positive too.
+        if (new RegExp(PK_NOT_NEGATED + '\\b(?:regular(?:ly)?|daily|every\\s*day|heav(?:y|ily))\\b', 'i').test(line)) return false;
         return !/\boccasional(?:ly)?\b/i.test(line);
     }
 
@@ -3412,7 +3417,11 @@ function __smartCoderReadVersion(fallback) {
             let ovIsNewPatient = false;
             let ovReason;
 
-            if (visitCategory === 'new') {
+            // 1.17: an NP/NPCPE visit type on a patient with a prior encounter in
+            // history is established — same check the Preventive code uses
+            // (isEstablishedPatient), so 99203 is never paired with 9939x.
+            const pkNpButEstablished = visitCategory === 'new' && isEstablishedPatient();
+            if (visitCategory === 'new' && !pkNpButEstablished) {
                 ovCode = '99203';
                 ovIsNewPatient = true;
                 ovReason = `Office visit (${visitType}) — NP, suggested E&M code`;
@@ -3460,6 +3469,7 @@ function __smartCoderReadVersion(fallback) {
                         ovReason = 'Established visit — 99213 (default)';
                     }
                 }
+                if (pkNpButEstablished) ovReason += ` (visit type ${visitType}, but the patient has prior visits — established)`;
             }
 
             if (ovCode) {
