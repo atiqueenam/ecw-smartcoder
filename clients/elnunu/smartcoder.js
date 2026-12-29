@@ -11,6 +11,11 @@
 // ==/UserScript==
 
 // CHANGELOG
+// 1.29 (2026-12-29) - Healthfirst Medicaid is also detected from the primary member ID (2 letters + 5 digits + 1 letter,
+//   read from eCW's patient insurance XML before Analyze). HF Medicaid now also removes G0101, 90461, 99495/99496 (TCM),
+//   99497 (ACP) and 99490 (CCM); annual G-codes follow the Medicaid rule and a TCM code no longer blocks the office visit.
+//   Loaded in the background (async, once per patient) only when the chart insurance is Healthfirst; other charts make no request.
+//   Same fix: Bronx 2.30, Getwell 6.33, Hasan 2.32, Hasnayen 1.68, Highland 1.37, Parkchester 1.19, Xcellcare 1.23.
 // 1.28 (2026-12-21) - Obesity code by BMI: 30-39.99 -> E66.9, 40+ -> E66.01 (E66.09 no longer chosen for BMI 50+; an existing E66.09 is corrected to E66.01).
 //   Applies to Analyze correction and the Obesity (OB) button. E66.09 popup removed.
 //   Same change: Bronx 2.29, Getwell 6.32, Hasan 2.31, Hasnayen 1.67, Highland 1.36, Xcellcare 1.22.
@@ -1145,12 +1150,125 @@ function __smartCoderReadVersion(fallback) {
         return UHC_BRAND_PATTERNS.some(re => re.test(name));
     }
 
+    // ---- Healthfirst Medicaid by member ID (all clients, 2026-12-29) ----
+    // A Healthfirst Medicaid plan doesn't always say "Medicaid" in its name,
+    // but its member ID does: 2 letters + 5 digits + 1 letter (e.g. AB12345C).
+    // The PRIMARY insurance's subscriber number is read from eCW's own
+    // patient-insurance XML (getInsuranceInfo.jsp — the same data the Info
+    // panel loads), cached per patient. Loaded before Analyze runs; quick-
+    // action gating starts the load and re-renders when it arrives.
+    const HF_MEDICAID_ID_RE = /^[A-Z]{2}\d{5}[A-Z]$/i;
+    let hfInsCache = { pid: '', state: '', primaryName: '', primaryId: '', promise: null };
+    // Memoised for 1.5 s per encounter, so frequent re-renders don't rescan
+    // eCW's resource list (performance entries) every time.
+    let hfPidMemo = { key: '', pid: '', at: 0 };
+    function hfCurrentPatientId() {
+        const key = document.querySelector('#encDropDownItem')?.title || location.href;
+        const now = Date.now();
+        if (hfPidMemo.pid && hfPidMemo.key === key && now - hfPidMemo.at < 1500) return hfPidMemo.pid;
+        const pid = hfFindPatientId();
+        hfPidMemo = { key, pid, at: now };
+        return pid;
+    }
+    function hfFindPatientId() {
+        try {
+            const img = document.querySelector('img[onclick*="selVisitCodes.jsp"][pid]');
+            const p = img && img.getAttribute('pid');
+            if (p && /^\d+$/.test(p)) return p;
+        } catch (e) { /* ignore */ }
+        try {
+            const entries = performance.getEntriesByType('resource');
+            for (let i = entries.length - 1; i >= 0; i--) {
+                const m = /[?&](?:patientId|PatientId|ptId)=(\d+)/.exec(entries[i].name);
+                if (m) return m[1];
+            }
+        } catch (e) { /* ignore */ }
+        return '';
+    }
+    function hfXmlTag(block, name) {
+        const m = block.match(new RegExp('<' + name + '>(?:<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>|([^<]*))</' + name + '>', 'i'));
+        if (!m) return '';
+        return String(m[1] != null ? m[1] : (m[2] || ''))
+            .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&')
+            .trim();
+    }
+    function hfParsePrimaryInsurance(xml) {
+        const re = /<insurance>([\s\S]*?)<\/insurance>/gi;
+        let m;
+        while ((m = re.exec(xml || ''))) {
+            const letter = hfXmlTag(m[1], 'SequenceView').toUpperCase();
+            const num = parseInt(hfXmlTag(m[1], 'SeqNo'), 10);
+            if (letter === 'P' || (!letter && num === 1)) return { name: hfXmlTag(m[1], 'name'), id: hfXmlTag(m[1], 'sbno') };
+        }
+        return null;
+    }
+    function hfFetchText(url) {
+        return new Promise(resolve => {
+            const done = t => resolve(typeof t === 'string' ? t : '');
+            const $ = window.jQuery || window.$;
+            if ($ && $.ajax) {
+                $.ajax({ url, method: 'GET', dataType: 'text', cache: false, timeout: 6000, success: done, error: () => done('') });
+            } else {
+                fetch(url, { credentials: 'include' }).then(r => (r.ok ? r.text() : '')).then(done, () => done(''));
+            }
+        });
+    }
+    function hfLoadInsurance(pid) {
+        if (hfInsCache.pid === pid && (hfInsCache.state === 'ok' || hfInsCache.state === 'loading')) return hfInsCache.promise;
+        const entry = { pid, state: 'loading', primaryName: '', primaryId: '', promise: null };
+        entry.promise = hfFetchText(`/mobiledoc/jsp/catalog/xml/getInsuranceInfo.jsp?patientId=${encodeURIComponent(pid)}&isPtDemo=true`)
+            .then(xml => {
+                const p = /<insurance>/i.test(xml) ? hfParsePrimaryInsurance(xml) : null;
+                entry.state = /<insurances[\s>\/]/i.test(xml) ? 'ok' : 'fail';
+                if (p) { entry.primaryName = p.name; entry.primaryId = p.id; }
+            }, () => { entry.state = 'fail'; });
+        hfInsCache = entry;
+        return entry.promise;
+    }
+    // Chart header insurance (eCW's patient banner). '' when the banner isn't found.
+    function hfHeaderInsurance() {
+        const el = document.querySelector('span[ng-bind="patientobj.insurance"]');
+        return el ? (el.getAttribute('title') || el.textContent || '').trim() : null;
+    }
+    // Called by runAnalysis before computeAnalysis. Never waits for a chart
+    // whose header insurance isn't Healthfirst (no request is made at all);
+    // for Healthfirst it normally returns at once, because the background
+    // load started when the panel first rendered. Waits at most maxWaitMs.
+    async function hfEnsureInsuranceInfo(maxWaitMs = 2500) {
+        const hdr = hfHeaderInsurance();
+        if (hdr !== null && !/^health[\s-]*first\b/i.test(hdr)) return;
+        const pid = hfCurrentPatientId();
+        if (!pid) return;
+        if (hfInsCache.pid === pid && hfInsCache.state === 'ok') return;
+        const p = hfLoadInsurance(pid);
+        if (p) await Promise.race([p, new Promise(r => setTimeout(r, maxWaitMs))]);
+    }
+    // Healthfirst primary whose member ID has the Medicaid shape.
+    function isHfMedicaidById(insurance) {
+        if (!insurance || !/^health[\s-]*first\b/i.test(String(insurance).trim())) return false;
+        const pid = hfCurrentPatientId();
+        if (!pid) return false;
+        if (hfInsCache.pid !== pid) {
+            // Not loaded for this patient yet — start it; re-render once it lands.
+            const p = hfLoadInsurance(pid);
+            if (p) p.then(() => { try { if (typeof renderSnapshotBlock === 'function' && !analysisRunning) renderSnapshotBlock(); } catch (e) { /* ignore */ } });
+            return false;
+        }
+        if (hfInsCache.state !== 'ok') return false;
+        return /health\s*first/i.test(hfInsCache.primaryName) && HF_MEDICAID_ID_RE.test(String(hfInsCache.primaryId).replace(/[\s-]/g, ''));
+    }
+    // Healthfirst Medicaid by plan name ("...Medicaid...") OR by member ID.
+    function isHfMedicaidIns(insurance) {
+        if (!insurance || !/^health[\s-]*first\b/i.test(String(insurance).trim())) return false;
+        return /medicaid/i.test(insurance) || isHfMedicaidById(insurance);
+    }
+
     // Eligible unless insurance starts with Medicaid/Medicare or is
     // UHC/United Health Care. Unknown/unparsed insurance defaults eligible
     // (previously required truthy insurance, which wrongly blocked/removed
     // G0444/G0442 whenever parsing came back empty).
     function annualGCodesEligible(insurance) {
-        return !isMedicaidOrMedicareIns(insurance) && !isUHCInsurance(insurance);
+        return !isMedicaidOrMedicareIns(insurance) && !isUHCInsurance(insurance) && !isHfMedicaidIns(insurance);
     }
 
     // Plan-variant words stripped out when deriving a payer "brand" key —
@@ -3050,7 +3168,7 @@ function __smartCoderReadVersion(fallback) {
             const EST_OV_CODES = ['99211', '99212', '99213', '99214', '99215'];
             const EST_TO_NEW = { '99211': '99202', '99212': '99202', '99213': '99203', '99214': '99204', '99215': '99205' };
             const NEW_TO_EST = { '99202': '99212', '99203': '99213', '99204': '99214', '99205': '99215' };
-            const hasTCMOnChartForOV = rawCPTCodesNow.includes('99495') || rawCPTCodesNow.includes('99496');
+            const hasTCMOnChartForOV = (rawCPTCodesNow.includes('99495') || rawCPTCodesNow.includes('99496')) && !isHfMedicaidIns(insurance); // HF Medicaid: TCM removed, OV billed
             const visitCategory = classifyVisitType(getVisitType());
             const presentOvRows = currentRows.filter(r => OFFICE_VISIT_EM_CODES.includes(r.code));
             const historyApiForOV = window.__ecwPatientHistory;
@@ -3219,14 +3337,16 @@ function __smartCoderReadVersion(fallback) {
         // Healthfirst Medicaid: G0444/G0442/99401/99406/G0447/G0136 are not
         // billed — dropped from this run's adds and removed if already on the
         // chart. Runs last so it wins over every add rule above.
-        if (isHealthfirst && /medicaid/i.test(insurance)) {
-            const HF_MEDICAID_REMOVE_CPTS = new Set(['G0444', 'G0442', '99401', '99406', 'G0447', 'G0136']);
+        if (isHealthfirst && isHfMedicaidIns(insurance)) {
+            // 2026-12-29: also G0101, 90461 (additional vaccine component), 99495/99496 (TCM),
+            // 99497 (ACP) and 99490 (CCM); Medicaid is also detected from the member ID.
+            const HF_MEDICAID_REMOVE_CPTS = new Set(['G0444', 'G0442', '99401', '99406', 'G0447', 'G0136', 'G0101', '90461', '99495', '99496', '99497', '99490']);
             for (let i = toAdd.length - 1; i >= 0; i--) {
                 if (toAdd[i].kind !== 'icd' && HF_MEDICAID_REMOVE_CPTS.has(String(toAdd[i].code).toUpperCase())) toAdd.splice(i, 1);
             }
             currentRows.forEach(r => {
                 if (HF_MEDICAID_REMOVE_CPTS.has(r.code) && !toDelete.some(d => d.row === r.row)) {
-                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: 'Healthfirst Medicaid — ' + r.code + ' not billed for this payer' });
+                    toDelete.push({ code: r.code, row: r.row, kind: 'cpt', reason: 'Healthfirst Medicaid' + (/medicaid/i.test(insurance) ? '' : ' (member ID)') + ' — ' + r.code + ' not billed for this payer' });
                 }
             });
         }
@@ -7342,7 +7462,7 @@ function __smartCoderReadVersion(fallback) {
 
         // Healthfirst Medicaid: 99401 / 99406 / G0447 are not billed, so the
         // P/C, SM and OB quick actions are blocked (Analyze also removes them).
-        if (insurance && /^health[\s-]*first\b/i.test(insurance.trim()) && /medicaid/i.test(insurance)) {
+        if (isHfMedicaidIns(insurance)) {
             const hfReason = 'Healthfirst Medicaid — 99401/99406/G0447 not billed for this payer';
             pc = { disabled: true, title: hfReason };
             sm = { disabled: true, title: hfReason };
@@ -7628,7 +7748,8 @@ function __smartCoderReadVersion(fallback) {
         if (analysisRunning || actionRunning) return;
         analysisRunning = true;
         renderSnapshotBlock();
-        setTimeout(() => {
+        setTimeout(async () => {
+            try { await hfEnsureInsuranceInfo(); } catch (e) { /* ignore */ }
             try {
                 analysisState = appendCaseFixItems(computeAnalysis());
             } catch (err) {

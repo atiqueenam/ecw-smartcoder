@@ -3,7 +3,7 @@
   "name": "Parkchester",
   "siteId": "nywprmapp",
   "hostnames": ["nywprmapp.ecwcloud.com"],
-  "version": "1.17",
+  "version": "1.19",
   "entry": "smartcoder.js",
   "enabled": true
 }
